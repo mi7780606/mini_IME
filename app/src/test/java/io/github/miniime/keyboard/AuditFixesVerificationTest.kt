@@ -1,0 +1,1669 @@
+package io.github.miniime.keyboard
+
+import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.KeyTouchCalibration
+import io.github.miniime.keyboard.data.LearnedConversionEntity
+import io.github.miniime.keyboard.data.MiniImeBackupPayload
+import io.github.miniime.keyboard.data.RecommendedAiModelCatalog
+import io.github.miniime.keyboard.data.SettingsRepository
+import io.github.miniime.keyboard.data.ToolbarActionId
+import io.github.miniime.keyboard.data.TouchCalibrationProfile
+import io.github.miniime.keyboard.data.TouchCalibrationStore
+import io.github.miniime.keyboard.data.TsvDictionaryCodec
+import io.github.miniime.keyboard.data.ZenzaiPromptFormat
+import io.github.miniime.keyboard.engine.CandidateItem
+import io.github.miniime.keyboard.engine.EnglishPredictionEngine
+import io.github.miniime.keyboard.engine.FallbackJapaneseEngine
+import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KeyboardInputMode
+import io.github.miniime.keyboard.engine.LearningEngine
+import io.github.miniime.keyboard.engine.UserDictWord
+import io.github.miniime.keyboard.engine.ZenzaiPromptFormatter
+import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
+import io.github.miniime.keyboard.ime.ConversionCycler
+import io.github.miniime.keyboard.ime.InputConnectionController
+import io.github.miniime.keyboard.ime.JapaneseEnglishCandidateHelper
+import io.github.miniime.keyboard.ime.KeyAction
+import io.github.miniime.keyboard.ime.KeyboardLayouts
+import io.github.miniime.keyboard.ime.LiveConversionHelper
+import io.github.miniime.keyboard.ime.LiveMirrorSegmentHelper
+import io.github.miniime.keyboard.ime.MiniImeService
+import io.github.miniime.keyboard.ime.ShiftState
+import io.github.miniime.keyboard.ime.SpatialKeyCandidate
+import io.github.miniime.keyboard.ime.TouchFlickPhysics
+import io.github.miniime.keyboard.ime.TouchSample
+import io.github.miniime.keyboard.ime.view.ToolbarDropMode
+import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
+import io.github.miniime.keyboard.theme.ThemeRepository
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class AuditFixesVerificationTest {
+
+    @Test
+    fun zenzaiCleanOutputPreservesChoonExpandedVowelsWhileStrippingStutter() {
+        // Chōon 'ー' legitimately expands to vowel sequences like とうとう / そうそう / ああ / おう
+        assertEquals("とうとう", ZenzaiPromptFormatter.cleanOutput("とうとう", "とーとー"))
+        assertEquals("そうそう", ZenzaiPromptFormatter.cleanOutput("そうそう", "そーそー"))
+        assertEquals("ああ", ZenzaiPromptFormatter.cleanOutput("ああ", "あー"))
+        assertEquals("おお", ZenzaiPromptFormatter.cleanOutput("おお", "おー"))
+        assertEquals("おう", ZenzaiPromptFormatter.cleanOutput("おう", "おー"))
+
+        // Genuine LLM tail stutter not backed by preedit still gets cleaned
+        assertEquals("ありがとう", ZenzaiPromptFormatter.cleanOutput("ありがとうう", "ありがとう"))
+        assertEquals("変換した", ZenzaiPromptFormatter.cleanOutput("変換したした", "へんかんした"))
+    }
+
+    @Test
+    fun learningEngineProtectsAiFromRawHiraganaKeepsUserDictTopAndSupportsSuppression() = runBlocking {
+        val engine = LearningEngine(dao = null)
+        val t0 = 1_700_000_000_000L
+
+        // Raw Hiragana must NEVER be accepted as a Meltype AI correction override
+        assertFalse(LearningEngine.isValidCorrectionTarget("きょう", "きょう", "今日"))
+        assertTrue(LearningEngine.isValidCorrectionTarget("きょう", "京", "今日"))
+
+        // Exact user dictionary entries stay at #1 even when another word is heavily learned
+        engine.recordJapaneseConversion("てすと", "テスト", prevContext = "", wasCorrection = false, nowMs = t0)
+        engine.recordJapaneseConversion("てすと", "テスト", prevContext = "", wasCorrection = false, nowMs = t0 + 100L)
+        engine.recordJapaneseConversion("てすと", "テスト", prevContext = "", wasCorrection = false, nowMs = t0 + 200L)
+        val withUserDict = listOf(
+            CandidateItem(-5000, "ユーザー登録語", reading = "てすと", isFromUserDictionary = true, isSynthetic = true),
+            CandidateItem(0, "テスト", reading = ""),
+            CandidateItem(1, "てすと", reading = "")
+        )
+        val rerankedDict = engine.rerankJapaneseCandidates("てすと", "", withUserDict, nowMs = t0 + 500L)
+        assertEquals("ユーザー登録語", rerankedDict[0].value)
+
+        // aiCandidateInsertTop = false keeps AI at index 1 rather than overriding #0
+        val aiAtSecond = listOf(
+            CandidateItem(0, "東京", reading = ""),
+            CandidateItem(-30000, "特許", reading = "とうきょう", annotation = "AI", isSynthetic = true),
+            CandidateItem(1, "闘競", reading = "")
+        )
+        val rerankedAi2 = engine.rerankJapaneseCandidates("とうきょう", "", aiAtSecond, nowMs = t0 + 1000L)
+        assertEquals("東京", rerankedAi2[0].value)
+        assertEquals("特許", rerankedAi2[1].value)
+
+        // Prefix-learned synthetic items keep their FULL registered reading (not truncated prefix)
+        engine.recordJapaneseConversion("おりんぴっく", "オリンピック", prevContext = "", wasCorrection = false, nowMs = t0 + 2000L)
+        val prefixRes = engine.rerankJapaneseCandidates("おりんぴ", "", listOf(CandidateItem(0, "オリンピ", reading = "")), nowMs = t0 + 2500L)
+        val olympic = prefixRes.firstOrNull { it.value == "オリンピック" }
+        assertNotNull(olympic)
+        assertEquals("おりんぴっく", olympic!!.reading)
+
+        // Suppression query API works cleanly and resets upon re-learning
+        assertFalse(engine.isSuppressed("おりんぴっく", "オリンピック"))
+        engine.forgetCandidate("おりんぴっく", "オリンピック", LearningEngine.LANG_JA, suppress = true, nowMs = t0 + 3000L)
+        assertTrue(engine.isSuppressed("おりんぴっく", "オリンピック"))
+        engine.recordJapaneseConversion("おりんぴっく", "オリンピック", nowMs = t0 + 4000L)
+        assertFalse(engine.isSuppressed("おりんぴっく", "オリンピック"))
+
+        // mergeImported preserves higher counts cleanly for both JA & EN
+        val mergedEn = engine.mergeImported(
+            listOf(
+                LearnedConversionEntity(
+                    reading = "てすと",
+                    value = "試験",
+                    language = LearningEngine.LANG_JA,
+                    useCount = 20,
+                    lastUsedAt = t0 + 5000L,
+                    createdAt = t0
+                ),
+                LearnedConversionEntity(
+                    reading = "docker",
+                    value = "docker",
+                    language = LearningEngine.LANG_EN,
+                    useCount = 10,
+                    lastUsedAt = t0 + 5000L,
+                    createdAt = t0
+                )
+            )
+        )
+        assertEquals(10, mergedEn["docker"])
+        val afterImport = engine.rerankJapaneseCandidates(
+            "てすと",
+            "",
+            listOf(CandidateItem(0, "テスト", reading = ""), CandidateItem(1, "試験", reading = "")),
+            nowMs = t0 + 6000L
+        )
+        assertEquals("試験", afterImport[0].value)
+    }
+
+    @Test
+    fun cursorSplitCycleAndTrailingRecoveryNeverDuplicateSuffix() {
+        val candidates = listOf(
+            CandidateItem(0, "クリぼっち", reading = "くりぼっち"),
+            CandidateItem(1, "栗", reading = "くり"),
+            CandidateItem(2, "クリ", reading = "くり"),
+            CandidateItem(3, "くり", reading = "くり")
+        )
+        val segmentSteps = ConversionCycler.buildCycle(
+            preedit = "くり",
+            candidates = candidates,
+            segmentOnly = true
+        )
+        assertEquals(listOf("くり", "クリ", "kuri", "KURI", "ｸﾘ"), segmentSteps.map { it.value })
+        assertFalse(segmentSteps.any { it.value == "クリぼっち" })
+        assertFalse(segmentSteps.any { it.value == "栗" })
+        val segmentRow1 = ConversionCycler.buildCycleCandidates("くり", segmentSteps, candidates)
+        assertTrue(segmentRow1.all { it.reading == "くり" })
+
+        // Even with hasExplicitCursorSplit = true, if committedText already ends with trailingRemainder,
+        // recovery MUST return false so "ぼっち" is never duplicated ("クリぼっちぼっち")!
+        assertFalse(
+            MiniImeService.shouldRecoverTrailingRemainder(
+                hasExplicitCursorSplit = true,
+                isSyntheticCandidate = false,
+                isNativeMozcActive = true,
+                mozcReturnedPreedit = "",
+                committedText = "クリぼっち",
+                trailingRemainder = "ぼっち"
+            )
+        )
+        // Normal partial commit ("クリ" with remainder "ぼっち") still recovers "ぼっち"
+        assertTrue(
+            MiniImeService.shouldRecoverTrailingRemainder(
+                hasExplicitCursorSplit = true,
+                isSyntheticCandidate = false,
+                isNativeMozcActive = true,
+                mozcReturnedPreedit = "",
+                committedText = "クリ",
+                trailingRemainder = "ぼっち"
+            )
+        )
+    }
+
+    @Test
+    fun inputConnectionHelpersHandleExtendedGraphemesAndMidPreeditCursor() {
+        // Grapheme-cluster lengths & safe deletion
+        assertEquals(1, InputConnectionController.lastGraphemeLength("abc"))
+        assertEquals(2, InputConnectionController.lastGraphemeLength("a😀"))
+        assertEquals("a", InputConnectionController.dropLastGrapheme("a😀"))
+
+        // Variation selector emoji (❤️ = U+2764 + U+FE0F -> 2 UTF-16 code units)
+        val heart = "\u2764\uFE0F"
+        assertEquals(2, InputConnectionController.lastGraphemeLength("hi$heart"))
+        assertEquals("hi", InputConnectionController.dropLastGrapheme("hi$heart"))
+
+        // Regional-indicator flag (🇯🇵 = 4 UTF-16 code units) & ZWJ family emoji (👨‍👩‍👧 = 8 UTF-16 code units)
+        val jpFlag = "\uD83C\uDDEF\uD83C\uDDF5"
+        assertEquals(4, InputConnectionController.lastGraphemeLength("go$jpFlag"))
+        assertEquals("go", InputConnectionController.dropLastGrapheme("go$jpFlag"))
+        assertEquals(4, InputConnectionController.firstGraphemeLength("${jpFlag}ok"))
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        assertEquals(family.length, InputConnectionController.lastGraphemeLength("x$family"))
+        assertEquals("x", InputConnectionController.dropLastGrapheme("x$family"))
+        assertEquals(family.length, InputConnectionController.firstGraphemeLength("${family}y"))
+
+        // Mid-preedit cursor stripping for Zenzai left context
+        assertEquals(
+            "今日は",
+            InputConnectionController.stripComposingSuffix(
+                rawBeforeCursor = "今日はくり",
+                composingText = "くりぼっち",
+                maxChars = 40,
+                cursorInComposing = 2
+            )
+        )
+    }
+
+    @Test
+    fun fallbackEngineSupportsMidPreeditCursorSuppressionPosAndFixedKatakana() {
+        val engine = FallbackJapaneseEngine()
+        engine.initialize()
+        engine.configureMode(KeyboardInputMode.JA_12KEY, flickOnly = true, incognito = false)
+
+        // 1. Mid-preedit cursor movement & insertion
+        engine.inputText("あ")
+        engine.inputText("い")
+        engine.inputText("う")
+        val moved = engine.movePreeditCursor(-1)
+        assertEquals("あいう", moved.preedit)
+        assertEquals(2, moved.cursor)
+        val inserted = engine.inputText("え")
+        assertEquals("あいえう", inserted.preedit)
+        assertEquals(3, inserted.cursor)
+        engine.resetContext()
+
+        // 2. 抑制単語 user dictionary POS must suppress instead of promoting
+        engine.syncUserDictionary(
+            listOf(
+                UserDictWord(reading = "てすと", word = "テスト", pos = "抑制単語")
+            )
+        )
+        engine.inputText("て")
+        engine.inputText("す")
+        val supRes = engine.inputText("と")
+        assertFalse(supRes.candidates.any { it.value == "テスト" })
+        engine.resetContext()
+
+        // 3. Fixed Katakana dictionary key ("でーた" -> "データ")
+        engine.syncUserDictionary(emptyList())
+        engine.inputText("で")
+        engine.inputText("ー")
+        val dataRes = engine.inputText("た")
+        assertTrue(dataRes.candidates.any { it.value == "データ" })
+    }
+
+    @Test
+    fun tsvCodecSanitizesEmbeddedNewlinesAndTabsInAllFields() {
+        val dirty = listOf(
+            UserDictWord(
+                reading = "て\tすと\n",
+                word = "単\r\n語",
+                pos = "名\n詞\t固定",
+                comment = "備\r考\tあり"
+            )
+        )
+        val out = ByteArrayOutputStream()
+        TsvDictionaryCodec.writeTsv(dirty, out)
+        val serialized = out.toString(Charsets.UTF_8.name())
+        // Must serialize as a single TSV data line (excluding # header comment)
+        val nonEmptyDataLines = serialized.lines().filter { it.isNotBlank() && !it.startsWith("#") }
+        assertEquals(1, nonEmptyDataLines.size)
+
+        val reparsed = TsvDictionaryCodec.parseTsv(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(1, reparsed.size)
+        assertFalse(reparsed[0].pos.contains('\n'))
+        assertFalse(reparsed[0].pos.contains('\r'))
+        assertFalse(reparsed[0].comment.contains('\t'))
+    }
+
+    @Test
+    fun themeIdSanitizerAndSettingsSanitizerRejectUnsafeOrOutOfRangeValues() {
+        val evil = ThemeRepository.sanitizeThemeId("../../etc/passwd")
+        assertFalse(evil.contains(".."))
+        assertFalse(evil.contains('/'))
+        assertFalse(evil.contains('\\'))
+
+        val dotOnly = ThemeRepository.sanitizeThemeId("..")
+        assertTrue(dotOnly.startsWith("theme_"))
+
+        val clamped = SettingsRepository.sanitize(
+            ImeSettings(
+                keyboardHeightScale = 99f,
+                backgroundOpacity = -5f,
+                frostedGlassBlurRadius = 999,
+                aiThreads = 0,
+                aiContextMaxChars = 5000,
+                aiDebounceMs = -50,
+                clipboardMaxItems = -10,
+                flickSensitivityDp = 2f
+            )
+        )
+        assertEquals(1.35f, clamped.keyboardHeightScale, 0.001f)
+        assertEquals(0.15f, clamped.backgroundOpacity, 0.001f)
+        assertEquals(100, clamped.frostedGlassBlurRadius)
+        assertEquals(1, clamped.aiThreads)
+        assertEquals(120, clamped.aiContextMaxChars)
+        assertEquals(0, clamped.aiDebounceMs)
+        assertEquals(5, clamped.clipboardMaxItems)
+        assertEquals(8f, clamped.flickSensitivityDp, 0.001f)
+    }
+
+    @Test
+    fun enQwertyYKeyCombinesBadgesAndEmojiInsertionPreservesEnBlock() {
+        val layout = KeyboardLayouts.build(
+            mode = KeyboardInputMode.EN_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "English",
+            showLongPressEditBadges = true,
+            enTopRowUpFlickNumber = true
+        )
+        val yKey = layout.keys.first { (it.action as? KeyAction.CharKey)?.primary == "y" }
+        assertEquals("6·進", yKey.subLabel)
+
+        // Emoji injection must not split a contiguous EN block
+        val withEn = listOf(
+            CandidateItem(0, "猫", reading = ""),
+            CandidateItem(1, "ねこ", reading = ""),
+            CandidateItem(-20000, "cat", reading = "ねこ", annotation = "EN", isSynthetic = true),
+            CandidateItem(-20001, "kitty", reading = "ねこ", annotation = "EN", isSynthetic = true),
+            CandidateItem(2, "ネコ", reading = "")
+        )
+        val withEmoji = BracketAndEmojiHelper.injectEmojiCandidates("ねこ", withEn)
+        val catIdx = withEmoji.indexOfFirst { it.value == "cat" }
+        val kittyIdx = withEmoji.indexOfFirst { it.value == "kitty" }
+        assertEquals(catIdx + 1, kittyIdx)
+        assertTrue(withEmoji.any { it.value == "🐱" && it.isSynthetic })
+    }
+
+    @Test
+    fun liveConversionAllowsMozcDateAnnotationAndBlocksMultiWordAsciiForwardPrediction() {
+        val dateCand = LiveConversionHelper.selectLiveCandidate(
+            preedit = "きょう",
+            candidates = listOf(
+                CandidateItem(0, "2026/12/24", reading = "", annotation = "今日の日付")
+            ),
+            preferAi = false
+        )
+        assertEquals("2026/12/24", dateCand?.value)
+
+        val forwardAscii = LiveConversionHelper.selectLiveCandidate(
+            preedit = "あぷり",
+            candidates = listOf(
+                CandidateItem(0, "App Store Download", reading = "")
+            ),
+            preferAi = false
+        )
+        assertEquals(null, forwardAscii)
+    }
+
+    @Test
+    fun boundarySafeCursorMovementClampsEdgesSupports2dLinesAndPreservesColumn() {
+        // Horizontal grapheme stepping clamps strictly at 0 and length (never escapes focus)
+        val jpFlag = "\uD83C\uDDEF\uD83C\uDDF5"
+        val sample = "あ${jpFlag}い" // UTF-16 length = 1 + 4 + 1 = 6
+        assertEquals(1, InputConnectionController.advanceGraphemes(sample, 0, +1))
+        assertEquals(5, InputConnectionController.advanceGraphemes(sample, 1, +1))
+        assertEquals(6, InputConnectionController.advanceGraphemes(sample, 5, +1))
+        assertEquals(6, InputConnectionController.advanceGraphemes(sample, 5, +99))
+        assertEquals(0, InputConnectionController.advanceGraphemes(sample, 6, -99))
+        assertEquals(1, InputConnectionController.advanceGraphemes(sample, 5, -1))
+
+        // Vertical movement across explicit newline lines with sticky preferred column
+        val multi = "あいうえおかきくけこ\nさし\nたちつてとなにぬねの"
+        // Line 1 col 7 ("あいうえおかき|くけこ", offset = 7)
+        val (down1, col1) = InputConnectionController.moveVerticallyInText(multi, pos = 7, dy = +1, preferredCol = -1, isMultiLine = true)
+        assertEquals(7, col1)
+        assertEquals(13, down1) // Line 2 end ("さし|", line2 starts at 11, len 2 -> offset 13)
+
+        val (down2, col2) = InputConnectionController.moveVerticallyInText(multi, pos = down1, dy = +1, preferredCol = col1, isMultiLine = true)
+        assertEquals(7, col2)
+        assertEquals(21, down2) // Line 3 col 7 (line3 starts at 14, +7 -> offset 21)
+
+        // Past last line stays clamped cleanly on line 3 (no focus escape)
+        val (downClamped, _) = InputConnectionController.moveVerticallyInText(multi, pos = down2, dy = +1, preferredCol = col2, isMultiLine = true)
+        assertEquals(down2, downClamped)
+
+        // Back up to line 2 then line 1, and clamping on line 1
+        val (up1, colU1) = InputConnectionController.moveVerticallyInText(multi, pos = down2, dy = -1, preferredCol = col2, isMultiLine = true)
+        assertEquals(13, up1)
+        val (up2, colU2) = InputConnectionController.moveVerticallyInText(multi, pos = up1, dy = -1, preferredCol = colU1, isMultiLine = true)
+        assertEquals(7, up2)
+        val (upClamped, _) = InputConnectionController.moveVerticallyInText(multi, pos = up2, dy = -1, preferredCol = colU2, isMultiLine = true)
+        assertEquals(7, upClamped)
+
+        // Single-line field without newlines is a safe no-op
+        val (singleNoop, _) = InputConnectionController.moveVerticallyInText("あぷり", pos = 2, dy = +1, preferredCol = -1, isMultiLine = false)
+        assertEquals(2, singleNoop)
+
+        // Soft-wrapped long paragraph inside multi-line field steps smoothly up/down
+        val wrapped = "あ".repeat(50)
+        val (wrapUp, _) = InputConnectionController.moveVerticallyInText(wrapped, pos = 45, dy = -1, preferredCol = -1, isMultiLine = true, softWrapCols = 18)
+        assertEquals(27, wrapUp)
+        val (wrapDown, _) = InputConnectionController.moveVerticallyInText(wrapped, pos = 10, dy = +1, preferredCol = -1, isMultiLine = true, softWrapCols = 18)
+        assertEquals(28, wrapDown)
+    }
+
+    @Test
+    fun landscapeOrientationUsesQwertyRomajiAndIncludesChoonKey() {
+        assertEquals(
+            KeyboardInputMode.JA_QWERTY,
+            MiniImeService.resolveJapaneseModeForOrientation(
+                isLandscape = true,
+                portraitJapaneseMode = KeyboardInputMode.JA_12KEY
+            )
+        )
+        assertEquals(
+            KeyboardInputMode.JA_12KEY,
+            MiniImeService.resolveJapaneseModeForOrientation(
+                isLandscape = false,
+                portraitJapaneseMode = KeyboardInputMode.JA_12KEY
+            )
+        )
+        assertEquals(
+            KeyboardInputMode.JA_QWERTY,
+            MiniImeService.resolveJapaneseModeForOrientation(
+                isLandscape = false,
+                portraitJapaneseMode = KeyboardInputMode.JA_QWERTY
+            )
+        )
+
+        val jaQwerty = KeyboardLayouts.build(
+            mode = KeyboardInputMode.JA_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "日本語",
+            showLongPressEditBadges = false,
+            isComposing = true
+        )
+        val choonKey = jaQwerty.keys.firstOrNull { it.label == "ー" }
+        assertNotNull(choonKey)
+        assertEquals("-", (choonKey!!.action as KeyAction.CharKey).primary)
+        val spaceKey = jaQwerty.keys.first { it.action is KeyAction.SpaceKey }
+        assertEquals("変換", spaceKey.label)
+
+        // Verify row 3 weights sum exactly to 10.0f
+        val row3WeightSum = jaQwerty.keys.filter { it.row == 3 }.sumOf { it.weight.toDouble() }
+        assertEquals(10.0, row3WeightSum, 0.001)
+    }
+
+    @Test
+    fun liveConversionEditorDisplayReflectsAiWithoutFlickerForAppSendButton() {
+        // Default keeps input field strictly Hiragana until Enter / keyboard close / deselect
+        assertTrue(ImeSettings().liveConversionMirrorToEditor)
+        val mozcGuess = CandidateItem(0, "アプリ", reading = "")
+        val aiResult = CandidateItem(-30000, "アプリ", reading = "あぷり", annotation = "AI", isSynthetic = true)
+        val bridge = CandidateItem(-31000, "今日h", reading = "きょうh", annotation = LiveConversionHelper.ANNOTATION_LIVE_BRIDGE, isSynthetic = true)
+
+        // With AI enabled: before AI finishes (Mozc candidate only), editor stays Hiragana (zero flicker)
+        assertEquals(
+            "あぷり",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あぷり",
+                liveCandidate = mozcGuess,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+        // Once AI finishes, editor receives converted AI text so app-side Send button sends "アプリ"!
+        assertEquals(
+            "アプリ",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あぷり",
+                liveCandidate = aiResult,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true,
+                staleAiPreview = "アプリ"
+            )
+        )
+        // While typing subsequent chars before next AI finishes, editor holds previous AI text (zero flicker!)
+        assertEquals(
+            "アプリ",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あぷりをいれる",
+                liveCandidate = null,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true,
+                staleAiPreview = "アプリ"
+            )
+        )
+        // Mid-preedit cursor split still switches back to Hiragana immediately even with staleAiPreview
+        assertEquals(
+            "あぷりをいれる",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あぷりをいれる",
+                liveCandidate = null,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = false,
+                staleAiPreview = "アプリ"
+            )
+        )
+        // With AI disabled (Mozc-only live conversion), Mozc exact match reflects into editor
+        assertEquals(
+            "アプリ",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あぷり",
+                liveCandidate = mozcGuess,
+                applyLiveToEditor = true,
+                aiEnabled = false,
+                cursorAtEnd = true
+            )
+        )
+        // Disabled toggle, mid-preedit split cursor, or Romaji bridge always stay Hiragana
+        assertEquals(
+            "あぷり",
+            MiniImeService.resolveEditorComposingDisplayText("あぷり", aiResult, applyLiveToEditor = false, aiEnabled = true, cursorAtEnd = true)
+        )
+        assertEquals(
+            "あぷり",
+            MiniImeService.resolveEditorComposingDisplayText("あぷり", aiResult, applyLiveToEditor = true, aiEnabled = true, cursorAtEnd = false)
+        )
+        assertEquals(
+            "きょうh",
+            MiniImeService.resolveEditorComposingDisplayText("きょうh", bridge, applyLiveToEditor = true, aiEnabled = false, cursorAtEnd = true)
+        )
+    }
+
+    @Test
+    fun learningEngineSkipsLongSentencesAndHeavilyLearnsConciseWords() = runBlocking {
+        val engine = LearningEngine(dao = null)
+        val t0 = 1_700_000_000_000L
+
+        // Long sentences & multi-clause / punctuated utterances are NOT learned
+        assertFalse(LearningEngine.shouldLearnJapanese("きょうはてんきがいいのでこうえんにいく", "今日は天気がいいので公園に行く"))
+        assertFalse(LearningEngine.shouldLearnJapanese("きょうはあめがふる", "今日は雨が降る"))
+        assertFalse(LearningEngine.shouldLearnJapanese("ごはんをたべにいく", "ご飯を食べに行く"))
+        assertFalse(LearningEngine.shouldLearnJapanese("きょうは、ありがとう", "今日は、ありがとう"))
+        assertFalse(LearningEngine.shouldLearnJapanese("あしたもよろしくね！", "明日もよろしくね！"))
+
+        // Concise words, loanwords, and proper nouns ARE learned with heavier weights
+        assertTrue(LearningEngine.shouldLearnJapanese("はし", "橋"))
+        assertTrue(LearningEngine.shouldLearnJapanese("にんてんどう", "Nintendo"))
+        assertTrue(LearningEngine.shouldLearnJapanese("しんげきのきょじん", "進撃の巨人"))
+        assertTrue(LearningEngine.shouldLearnJapanese("すくりーんしょっと", "screenshot"))
+        assertEquals(3, LearningEngine.computeWordLearningWeight("はし", "橋"))
+        assertEquals(2, LearningEngine.computeWordLearningWeight("すたーばっくす", "Starbucks"))
+        assertEquals(4, LearningEngine.computeWordLearningWeight("はし", "橋", wasCorrection = true))
+
+        // Long sentence returns false and is not stored
+        assertFalse(engine.recordJapaneseConversion("きょうはてんきがいいのでこうえんにいく", "今日は天気がいいので公園に行く", nowMs = t0))
+        val longRes = engine.rerankJapaneseCandidates(
+            "きょうはてんきがいいのでこうえんにいく",
+            "",
+            listOf(CandidateItem(0, "今日は天気がいいので公演に行く", reading = "")),
+            nowMs = t0 + 100L
+        )
+        assertFalse(longRes.any { it.value == "今日は天気がいいので公園に行く" })
+
+        // Choosing a concise word twice (2 * 3 = 6 weighted uses) promotes it strongly ahead of generic AI!
+        assertTrue(engine.recordJapaneseConversion("にんてんどう", "Nintendo", wasCorrection = false, nowMs = t0))
+        assertTrue(engine.recordJapaneseConversion("にんてんどう", "Nintendo", wasCorrection = false, nowMs = t0 + 100L))
+        val withAi = listOf(
+            CandidateItem(-30000, "任天堂", reading = "にんてんどう", annotation = "AI", isSynthetic = true),
+            CandidateItem(-20001, "Nintendo", reading = "にんてんどう", annotation = "EN", isSynthetic = true)
+        )
+        val boosted = engine.rerankJapaneseCandidates("にんてんどう", "", withAi, nowMs = t0 + 500L)
+        assertEquals("Nintendo", boosted[0].value)
+        assertEquals("任天堂", boosted[1].value)
+
+        // Shorter words score higher than long phrases at equal useCount
+        val wordScore = LearningEngine.computeScore(3, 0, t0, t0 + 1000L, isBigramMatch = false, readingLength = 4)
+        val longScore = LearningEngine.computeScore(3, 0, t0, t0 + 1000L, isBigramMatch = false, readingLength = 14)
+        assertTrue(wordScore > longScore * 1.5)
+    }
+
+    @Test
+    fun zenzV35FilenameDetectionAndPromptFormatMatchSpec() {
+        assertEquals(ZenzaiPromptFormat.V3, ZenzaiPromptFormatter.detectFormatFromFilename("zenz-v3.5-xsmall-Q8_0.gguf"))
+        assertEquals(ZenzaiPromptFormat.V3, ZenzaiPromptFormatter.detectFormatFromFilename("ggml-model-Q8_0.gguf"))
+        assertEquals(ZenzaiPromptFormat.V3, ZenzaiPromptFormatter.detectFormatFromFilename("zenz-hc4-xsmall.gguf"))
+        assertEquals(ZenzaiPromptFormat.SWEET_ZENZ, ZenzaiPromptFormatter.detectFormatFromFilename("sweet-zenz-v1.2-xsmall-Q8_0.gguf"))
+
+        assertEquals(
+            "\uEE00キョウトデハタラク\uEE01",
+            ZenzaiPromptFormatter.buildPrompt(
+                preedit = "きょうとではたらく",
+                leftContext = "",
+                format = ZenzaiPromptFormat.V3
+            )
+        )
+        assertEquals(
+            "\uEE02今日は天気がいいので\uEE00コウエンニサンポニイキタイ\uEE01",
+            ZenzaiPromptFormatter.buildPrompt(
+                preedit = "こうえんにさんぽにいきたい",
+                leftContext = "今日は天気がいいので",
+                format = ZenzaiPromptFormat.V3
+            )
+        )
+    }
+
+    @Test
+    fun mirrorOnlyOptimizationAffectsOnlyMirrorOnAndProtectsMirrorOff() {
+        // Proposal 4: Mirror OFF preserves configured debounce verbatim (even on punctuation!)
+        assertEquals(140L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = false, preedit = "きょうは"))
+        assertEquals(140L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = false, preedit = "きょうは。"))
+
+        // Proposal 4: Mirror ON fires 0ms on sentence punctuation and caps normal debounce to <=70ms
+        assertEquals(0L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = true, preedit = "きょうは。"))
+        assertEquals(0L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = true, preedit = "ほんとう？"))
+        assertEquals(0L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = true, preedit = "すごーい！"))
+        assertEquals(70L, MiniImeService.resolveAiDebounceMs(140, mirrorModeActive = true, preedit = "きょうは"))
+        assertEquals(50L, MiniImeService.resolveAiDebounceMs(50, mirrorModeActive = true, preedit = "きょうは"))
+
+        // Proposal 1: Mirror editor settle delay separates editor rewrite from background inference
+        assertEquals(280L, MiniImeService.resolveMirrorEditorSettleMs(280, "きょうとではたらく"))
+        assertEquals(0L, MiniImeService.resolveMirrorEditorSettleMs(280, "きょうとではたらく。"))
+        // Fast model (zenz-v3.5 finished at 95ms) waits remaining 185ms so continuous typing never flickers
+        assertEquals(185L, MiniImeService.computeRemainingMirrorDelayMs(settleMs = 280L, elapsedSinceEditMs = 95L))
+        // Slower model (sweet-zenz-small finished at 320ms) flushes IMMEDIATELY (0ms extra wait!)
+        assertEquals(0L, MiniImeService.computeRemainingMirrorDelayMs(settleMs = 280L, elapsedSinceEditMs = 320L))
+
+        // Proposal 2: Mirror Enter fallback prefers AI, falls back to exact Mozc candidate, avoids raw Hiragana
+        val mozcOnly = listOf(
+            CandidateItem(0, "公園に散歩", reading = ""),
+            CandidateItem(1, "こうえんにさんぽ", reading = "")
+        )
+        assertEquals("公園に散歩", MiniImeService.selectMirrorEnterFallbackCandidate("こうえんにさんぽ", mozcOnly)?.value)
+        val withAi = listOf(
+            CandidateItem(-30000, "公園に散歩", reading = "こうえんにさんぽ", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "講演に散歩", reading = "")
+        )
+        assertEquals("公園に散歩", MiniImeService.selectMirrorEnterFallbackCandidate("こうえんにさんぽ", withAi)?.value)
+        val rawOnly = listOf(CandidateItem(0, "あいう", reading = ""))
+        assertEquals(null, MiniImeService.selectMirrorEnterFallbackCandidate("あいう", rawOnly))
+
+        // Settings sanitizer clamps liveMirrorSettleDelayMs cleanly to 0..600
+        assertEquals(0, SettingsRepository.sanitize(ImeSettings(liveMirrorSettleDelayMs = -100)).liveMirrorSettleDelayMs)
+        assertEquals(600, SettingsRepository.sanitize(ImeSettings(liveMirrorSettleDelayMs = 2000)).liveMirrorSettleDelayMs)
+        // English candidate selection defaults to NOT inserting trailing spaces automatically
+        assertFalse(ImeSettings().englishAutoSpaceAfterWord)
+
+        // Single-character preedits (e.g. "あ", "。") must NEVER be auto-converted in Mirror ON mode
+        assertEquals(
+            null,
+            MiniImeService.selectMirrorEnterFallbackCandidate(
+                "あ",
+                listOf(CandidateItem(0, "ア", reading = ""), CandidateItem(1, "亜", reading = ""))
+            )
+        )
+        assertEquals(
+            null,
+            MiniImeService.selectMirrorEnterFallbackCandidate(
+                "。",
+                listOf(CandidateItem(0, "．", reading = ""), CandidateItem(1, "。", reading = ""))
+            )
+        )
+        assertEquals(
+            "あ",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "あ",
+                liveCandidate = CandidateItem(0, "ア", reading = ""),
+                applyLiveToEditor = true,
+                aiEnabled = false,
+                cursorAtEnd = true
+            )
+        )
+        assertEquals(
+            "。",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "。",
+                liveCandidate = CandidateItem(-30000, "．", reading = "。", annotation = "AI", isSynthetic = true),
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+
+        // Numpad layout has +, -, *, / stacked on col 0 above あa, and `,` in row 3 col 1
+        val numpad = KeyboardLayouts.build(
+            mode = KeyboardInputMode.NUMPAD,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "",
+            showLongPressEditBadges = false
+        )
+        val leftOps = numpad.keys.filter { it.colStartWeight == 0f && it.rowStart < 3f }.map { it.label }
+        assertEquals(listOf("+", "-", "*", "/"), leftOps)
+        val commaAtOldSlashSpot = numpad.keys.firstOrNull { it.row == 3 && it.colStartWeight == 1f }
+        assertEquals(",", commaAtOldSlashSpot?.label)
+    }
+
+    @Test
+    fun auditV2MirrorSuffixPreservationZenzaiPromptsAndSurrogateSafety() {
+        // B-02: Mirror ON appends unmirrored trailing Hiragana suffix while keeping confirmed AI prefix intact
+        assertEquals(
+            "今日はいいてんき",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "きょうはいいてんき",
+                liveCandidate = null,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true,
+                staleAiPreview = "今日は",
+                staleAiPreedit = "きょうは"
+            )
+        )
+
+        // B-14: Symmetric chōon expansion preserves "ようよう" -> "ヨーヨー" without chopping to "ヨー"
+        assertEquals("ヨーヨー", ZenzaiPromptFormatter.cleanOutput("ヨーヨー", "ようよう"))
+        assertEquals("とうきょう", ZenzaiPromptFormatter.cleanOutput("とうきょう", "とうきょう"))
+
+        // B-07: Trailing Romaji 'n' after Kana normalizes to 'ン' in prompt, while non-'n' consonants are flagged pending
+        assertEquals(
+            "\uEE00ニホン\uEE01",
+            ZenzaiPromptFormatter.buildPrompt(preedit = "にほn", leftContext = "", format = ZenzaiPromptFormat.V3)
+        )
+        assertTrue(ZenzaiPromptFormatter.hasPendingNonNRomajiSuffix("きょうk"))
+        assertFalse(ZenzaiPromptFormatter.hasPendingNonNRomajiSuffix("にほn"))
+        assertFalse(ZenzaiPromptFormatter.hasPendingNonNRomajiSuffix("にほん"))
+
+        // B-14: Surrogate-safe slicing never splits UTF-16 emoji surrogate pairs
+        val withEmoji = "a\uD83D\uDE00b" // len 4: 'a', hi, lo, 'b'
+        val head2 = ZenzaiPromptFormatter.takeSurrogateSafe(withEmoji, 2)
+        assertEquals("a", head2)
+        assertFalse(Character.isHighSurrogate(head2.last()))
+        val tail2 = ZenzaiPromptFormatter.takeLastSurrogateSafe(withEmoji, 2)
+        assertEquals("b", tail2)
+        assertFalse(Character.isLowSurrogate(tail2.first()))
+
+        // B-13: stripComposingSuffix respects surrogate boundaries
+        val stripped = InputConnectionController.stripComposingSuffix(
+            rawBeforeCursor = "X\uD83D\uDE00Yあいう",
+            composingText = "あいう",
+            maxChars = 2
+        )
+        assertEquals("Y", stripped)
+        assertFalse(Character.isLowSurrogate(stripped.first()))
+
+        // P-03: Default AI threads optimized to 2 for mobile big.LITTLE cores
+        assertEquals(2, ImeSettings().aiThreads)
+    }
+
+    @Test
+    fun auditV2EnglishContractionsSafeShortAutocorrectAndSuppression() {
+        val en = EnglishPredictionEngine()
+        // Use a minimal word set missing "am" / "put" / "man" to verify short-word deletion guard
+        en.loadWordListForTest(listOf("a", "an", "but", "the", "sad", "want", "hello", "world", "don't", "it's", "I'm"))
+
+        // B-06: Short 2-3 letter words must NOT be destructively autocorrected by arbitrary 1-char deletion/substitution
+        en.appendChar("a"); en.appendChar("m")
+        assertEquals("am ", en.commitOnSeparator(" ", autoCorrect = true, incognito = false).committedText)
+
+        en.appendChar("m"); en.appendChar("a"); en.appendChar("n")
+        assertEquals("man ", en.commitOnSeparator(" ", autoCorrect = true, incognito = false).committedText)
+
+        // Adjacent transposition ("teh" -> "the") still works safely
+        en.appendChar("t"); en.appendChar("e"); en.appendChar("h")
+        val tehRes = en.commitOnSeparator(" ", autoCorrect = true, incognito = false)
+        assertEquals("the ", tehRes.committedText)
+
+        // Contractions & pronoun capitalization work cleanly
+        assertEquals("I", en.suggest("i", maxCount = 3).first())
+        assertTrue(en.suggest("dont", maxCount = 4).contains("don't"))
+        assertTrue(en.suggest("im", maxCount = 4).contains("I'm"))
+        en.appendChar("i")
+        assertEquals("I ", en.commitOnSeparator(" ", autoCorrect = true, incognito = false).committedText)
+
+        // Suppression predicate blocks forgotten words from suggestions
+        en.suppressionPredicate = { word -> word.equals("hello", ignoreCase = true) }
+        assertFalse(en.suggest("hel", maxCount = 5).any { it.equals("hello", ignoreCase = true) })
+
+        // Verify expanded asset dictionary exists and includes common words/contractions
+        val dictFile = java.io.File("src/main/assets/en_words.txt")
+        if (dictFile.exists()) {
+            val words = dictFile.readLines().map { it.trim().lowercase() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSet()
+            assertTrue("Expected >= 5000 unique English words, got ${words.size}", words.size >= 5000)
+            for (required in listOf("am", "put", "said", "went", "don't", "it's", "i'm", "can't")) {
+                assertTrue("Missing essential word '$required' in en_words.txt", required in words)
+            }
+        }
+    }
+
+    @Test
+    fun auditV2LearningZeroQueryRecoveryAndCompoundNounFiltering() = runBlocking {
+        val engine = LearningEngine(dao = null)
+        val t0 = 1_700_000_000_000L
+
+        // UX-08: Compound nouns containing "たい" or leading "から" MUST be learned (no false sentence rejection)
+        assertTrue(LearningEngine.shouldLearnJapanese("たいやきやさん", "たい焼き屋さん"))
+        assertTrue(LearningEngine.shouldLearnJapanese("からあげていしょく", "から揚げ定食"))
+        assertFalse(LearningEngine.shouldLearnJapanese("おそいからかえりたい", "遅いから帰りたい"))
+
+        // B-04: Zero-query suggestion retains reading; re-selecting clears BOTH (reading, value) and global ("", value) suppressions
+        engine.recordJapaneseConversion("おはよう", "おはようございます", prevContext = "朝", nowMs = t0)
+        val zq = engine.getZeroQueryNextWords("朝", limit = 4, nowMs = t0 + 100L)
+        assertTrue(zq.any { it.value == "おはようございます" && it.reading == "おはよう" })
+
+        // Simulate global empty-reading suppression (e.g. legacy forgotten zero-query)
+        engine.forgetCandidate("", "おはようございます", LearningEngine.LANG_JA, suppress = true, nowMs = t0 + 200L)
+        assertTrue(engine.isSuppressed("おはよう", "おはようございます"))
+        // Manually picking the word again clears BOTH reading-scoped and global suppression!
+        engine.recordJapaneseConversion("おはよう", "おはようございます", prevContext = "朝", nowMs = t0 + 300L)
+        assertFalse(engine.isSuppressed("おはよう", "おはようございます"))
+        assertFalse(engine.isSuppressed("", "おはようございます"))
+    }
+
+    @Test
+    fun auditV2GboardZipImportKatakanaNormalizationSinglePassLoanwordAndQwertyLayout() {
+        // B-15: Gboard .zip PersonalDictionary import + locale column + Katakana reading normalization
+        val gboardContent = buildString {
+            appendLine("# Gboard Dictionary version:1")
+            appendLine("テスト\t試験\tja-JP")
+            appendLine("めあど\tuser@example.com\tja-JP\t短縮よみ")
+            appendLine("\tKubernetes\ten-US")
+        }
+        val zipBytes = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("dictionary.txt"))
+                zos.write(gboardContent.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }.toByteArray()
+
+        val parsed = TsvDictionaryCodec.parseTsv(ByteArrayInputStream(zipBytes))
+        assertEquals(3, parsed.size)
+        assertEquals("てすと", parsed[0].reading)
+        assertEquals("試験", parsed[0].word)
+        assertEquals("名詞", parsed[0].pos)
+        assertEquals("めあど", parsed[1].reading)
+        assertEquals("短縮よみ", parsed[1].pos)
+        assertEquals("kubernetes", parsed[2].reading)
+        assertEquals("Kubernetes", parsed[2].word)
+
+        // P-06: Single-pass normalizeLoanReading preserves all variant mappings
+        assertEquals("さーば", JapaneseEnglishCandidateHelper.normalizeLoanReading("サーバー"))
+        assertEquals("びでお", JapaneseEnglishCandidateHelper.normalizeLoanReading("ゔぃでお"))
+        assertEquals("へっどほん", JapaneseEnglishCandidateHelper.normalizeLoanReading("ヘッドフォン"))
+        assertEquals("へっどほん", JapaneseEnglishCandidateHelper.normalizeLoanReading("へっどふおん"))
+        assertEquals("こんぴゅーた", JapaneseEnglishCandidateHelper.normalizeLoanReading("コンピューター"))
+
+        // P-01: O(L) grapheme stepping works accurately on large mixed Japanese + emoji documents
+        val jpFlag = "\uD83C\uDDEF\uD83C\uDDF5"
+        val bigText = "あいうえお".repeat(400) + jpFlag + "かきくけこ"
+        assertEquals(2006, InputConnectionController.countGraphemes(bigText))
+        assertEquals(2004, InputConnectionController.advanceGraphemes(bigText, 2000, +1))
+        assertEquals(2000, InputConnectionController.advanceGraphemes(bigText, 2004, -1))
+
+        // B-08 & UX-07: LayoutGrid carries mode + isComposing, and JA_QWERTY supports top-row up-flick digits
+        val jaQwerty = KeyboardLayouts.build(
+            mode = KeyboardInputMode.JA_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "日本語",
+            showLongPressEditBadges = false,
+            isComposing = true,
+            enTopRowUpFlickNumber = true
+        )
+        assertEquals(KeyboardInputMode.JA_QWERTY, jaQwerty.mode)
+        assertTrue(jaQwerty.isComposing)
+        val qKey = jaQwerty.keys.first { (it.action as? KeyAction.CharKey)?.primary == "q" }
+        assertEquals("1", (qKey.action as KeyAction.CharKey).upFlick)
+    }
+
+    @Test
+    fun cautiousLiveConversionLearningThresholdsOverridesAndGuardsMatchSpec() = runBlocking {
+        val engine = LearningEngine(dao = null)
+        val t0 = 1_700_000_000_000L
+
+        // Default toggle is ON
+        assertTrue(ImeSettings().liveConversionLearningEnabled)
+
+        // 1. Correction learning requires >= 2 manual corrections (cautious threshold)
+        engine.recordJapaneseConversion("はし", "橋", wasCorrection = true, nowMs = t0)
+        assertEquals(null, engine.getPreferredLiveConversion("はし", nowMs = t0 + 100L))
+        engine.recordJapaneseConversion("はし", "橋", wasCorrection = true, nowMs = t0 + 200L)
+        assertEquals("橋", engine.getPreferredLiveConversion("はし", nowMs = t0 + 300L))
+
+        // Exact reading match only: longer sentence containing "はし" returns null (delegated to AI)
+        assertEquals(null, engine.getPreferredLiveConversion("きょうははしをわたる", nowMs = t0 + 300L))
+
+        // Two-tier LiveConversionHelper honors learned preference with ANNOTATION_LIVE_LEARNED
+        val twoTierWithAi = listOf(
+            CandidateItem(-30000, "箸", reading = "はし", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "橋", reading = ""),
+            CandidateItem(1, "はし", reading = "")
+        )
+        val livePicked = LiveConversionHelper.selectLiveCandidate(
+            preedit = "はし",
+            candidates = twoTierWithAi,
+            preferAi = true,
+            preferredCorrectionValue = "橋",
+            strictAiOnly = true
+        )
+        assertEquals("橋", livePicked?.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_LEARNED, livePicked?.annotation)
+        assertEquals(
+            "橋",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "はし",
+                liveCandidate = livePicked,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+
+        // 2. Switching away requires 2 manual re-selections (1st softens, 2nd switches cleanly)
+        engine.recordLiveOverride("はし", "橋")
+        engine.recordJapaneseConversion("はし", "箸", wasCorrection = true, nowMs = t0 + 400L)
+        assertEquals("橋", engine.getPreferredLiveConversion("はし", nowMs = t0 + 500L))
+
+        engine.recordLiveOverride("はし", "橋")
+        engine.recordJapaneseConversion("はし", "箸", wasCorrection = true, nowMs = t0 + 600L)
+        assertEquals("箸", engine.getPreferredLiveConversion("はし", nowMs = t0 + 700L))
+
+        // Long-press forget immediately removes live conversion preference in 1 step
+        engine.forgetCandidate("はし", "箸", LearningEngine.LANG_JA, suppress = true, nowMs = t0 + 800L)
+        assertEquals(null, engine.getPreferredLiveConversion("はし", nowMs = t0 + 900L))
+
+        // 3. Regular word learning thresholds:
+        //    - 2..4 chars (short standalone, weight 3/pick): >= 2 picks (useCount >= 6)
+        engine.recordJapaneseConversion("おけ", "OK", wasCorrection = false, nowMs = t0 + 950L)
+        assertEquals(null, engine.getPreferredLiveConversion("おけ", nowMs = t0 + 960L))
+        engine.recordJapaneseConversion("おけ", "OK", wasCorrection = false, nowMs = t0 + 970L)
+        assertEquals("OK", engine.getPreferredLiveConversion("おけ", nowMs = t0 + 980L))
+
+        engine.recordJapaneseConversion("おおきい", "大きい", wasCorrection = false, nowMs = t0 + 985L)
+        assertEquals(null, engine.getPreferredLiveConversion("おおきい", nowMs = t0 + 990L))
+        engine.recordJapaneseConversion("おおきい", "大きい", wasCorrection = false, nowMs = t0 + 992L)
+        assertEquals("大きい", engine.getPreferredLiveConversion("おおきい", nowMs = t0 + 995L))
+
+        //    - 5..6 chars (weight 3/pick): >= 3 picks (useCount >= 9)
+        engine.recordJapaneseConversion("にんてんどう", "Nintendo", wasCorrection = false, nowMs = t0 + 1000L)
+        engine.recordJapaneseConversion("にんてんどう", "Nintendo", wasCorrection = false, nowMs = t0 + 1100L)
+        assertEquals(null, engine.getPreferredLiveConversion("にんてんどう", nowMs = t0 + 1200L))
+        engine.recordJapaneseConversion("にんてんどう", "Nintendo", wasCorrection = false, nowMs = t0 + 1300L)
+        assertEquals("Nintendo", engine.getPreferredLiveConversion("にんてんどう", nowMs = t0 + 1400L))
+
+        //    - 7..10 chars (weight 2/pick): >= 4 picks (useCount >= 8)
+        repeat(3) { i ->
+            engine.recordJapaneseConversion("すくりーんしょっと", "screenshot", wasCorrection = false, nowMs = t0 + 2000L + i * 100L)
+        }
+        assertEquals(null, engine.getPreferredLiveConversion("すくりーんしょっと", nowMs = t0 + 2500L))
+        engine.recordJapaneseConversion("すくりーんしょっと", "screenshot", wasCorrection = false, nowMs = t0 + 2600L)
+        assertEquals("screenshot", engine.getPreferredLiveConversion("すくりーんしょっと", nowMs = t0 + 2700L))
+
+        // 4. Safety guards: 1-char readings, emoji-only values, and passive raw Hiragana NEVER hijack live conversion
+        repeat(5) { i ->
+            engine.recordJapaneseConversion("き", "木", wasCorrection = true, nowMs = t0 + 3000L + i * 100L)
+            engine.recordJapaneseConversion("ねこ", "🐱", wasCorrection = true, nowMs = t0 + 4000L + i * 100L)
+            engine.recordJapaneseConversion("てすと", "てすと", wasCorrection = false, nowMs = t0 + 5000L + i * 100L)
+        }
+        assertEquals(null, engine.getPreferredLiveConversion("き", nowMs = t0 + 6000L))
+        assertEquals(null, engine.getPreferredLiveConversion("ねこ", nowMs = t0 + 6000L))
+        assertEquals(null, engine.getPreferredLiveConversion("てすと", nowMs = t0 + 6000L))
+    }
+
+    @Test
+    fun shortStandaloneExplicitHiraganaLearningOverridesAiCautiouslyAndRevertsCleanly() = runBlocking {
+        val engine = LearningEngine(dao = null)
+        val t0 = 1_700_000_100_000L
+
+        // Passive raw Hiragana is always blocked; explicit Hiragana correction is allowed ONLY for 2..4 chars
+        assertFalse(LearningEngine.isValidCorrectionTarget("うん", "うん", "運", allowExplicitHiragana = false))
+        assertTrue(LearningEngine.isValidCorrectionTarget("うん", "うん", "運", allowExplicitHiragana = true))
+        assertTrue(LearningEngine.isValidCorrectionTarget("はい", "はい", "肺", allowExplicitHiragana = true))
+        assertTrue(LearningEngine.isValidCorrectionTarget("まじで", "まじで", "本気で", allowExplicitHiragana = true))
+        assertTrue(LearningEngine.isValidCorrectionTarget("おおきい", "おおきい", "大きい", allowExplicitHiragana = true))
+        assertFalse(LearningEngine.isValidCorrectionTarget("ありがとう", "ありがとう", "有難う", allowExplicitHiragana = true))
+        assertFalse(LearningEngine.isValidCorrectionTarget("う", "う", "鵜", allowExplicitHiragana = true))
+
+        // Even 5 passive raw-Hiragana Enter commits (wasCorrection=false) NEVER lock "うん" in Live Conversion
+        repeat(5) { i ->
+            engine.recordJapaneseConversion("うん", "うん", wasCorrection = false, nowMs = t0 + i * 50L)
+        }
+        assertEquals(null, engine.getPreferredLiveConversion("うん", nowMs = t0 + 500L))
+
+        // 1st explicit correction over AI "運": still cautious in Live Conversion (needs 2),
+        // but already lifts "うん" to #1 in candidate reranking for effortless 2nd tap
+        engine.recordJapaneseConversion("うん", "うん", wasCorrection = true, nowMs = t0 + 600L)
+        assertEquals(null, engine.getPreferredLiveConversion("うん", nowMs = t0 + 650L))
+        val unCandidates = listOf(
+            CandidateItem(-30000, "運", reading = "うん", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "うん", reading = "")
+        )
+        val rerankedAfterFirst = engine.rerankJapaneseCandidates("うん", "", unCandidates, nowMs = t0 + 660L)
+        assertEquals("うん", rerankedAfterFirst.first().value)
+
+        // 2nd explicit correction: Live Conversion now keeps "うん" as Hiragana & overrides AI "運"
+        engine.recordJapaneseConversion("うん", "うん", wasCorrection = true, nowMs = t0 + 700L)
+        assertEquals("うん", engine.getPreferredLiveConversion("うん", nowMs = t0 + 750L))
+
+        // Exact reading match only: never affects compound words or longer sentences
+        assertEquals(null, engine.getPreferredLiveConversion("うんてん", nowMs = t0 + 750L))
+        assertEquals(null, engine.getPreferredLiveConversion("きょうはうんがいい", nowMs = t0 + 750L))
+
+        // LiveConversionHelper returns ANNOTATION_LIVE_LEARNED ("うん"), blocking AI "運" in both 2-tier and mirror mode
+        val livePicked = LiveConversionHelper.selectLiveCandidate(
+            preedit = "うん",
+            candidates = unCandidates,
+            preferAi = true,
+            preferredCorrectionValue = "うん",
+            strictAiOnly = true
+        )
+        assertEquals("うん", livePicked?.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_LEARNED, livePicked?.annotation)
+        assertEquals(
+            "うん",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "うん",
+                liveCandidate = livePicked,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+
+        // Overriding learned Hiragana "うん" back to "運": 1st tap keeps "うん" (1 exception), 2nd tap switches cleanly
+        engine.recordLiveOverride("うん", "うん")
+        engine.recordJapaneseConversion("うん", "運", wasCorrection = true, nowMs = t0 + 800L)
+        assertEquals("うん", engine.getPreferredLiveConversion("うん", nowMs = t0 + 850L))
+
+        engine.recordLiveOverride("うん", "うん")
+        engine.recordJapaneseConversion("うん", "運", wasCorrection = true, nowMs = t0 + 900L)
+        assertEquals("運", engine.getPreferredLiveConversion("うん", nowMs = t0 + 950L))
+
+        // 5-char reading with explicit Hiragana correction is still blocked from Live Conversion Hiragana lock
+        repeat(3) { i ->
+            engine.recordJapaneseConversion("ありがとう", "ありがとう", wasCorrection = true, nowMs = t0 + 1000L + i * 50L)
+        }
+        assertEquals(null, engine.getPreferredLiveConversion("ありがとう", nowMs = t0 + 1300L))
+    }
+
+    @Test
+    fun allEnterKeyActionLabelsAlwaysResolveToMonotoneIconsAcrossModes() {
+        val expectedIcons = mapOf(
+            "検索" to R.drawable.ic_ime_search,
+            "移動" to R.drawable.ic_ime_go,
+            "送信" to R.drawable.ic_ime_send,
+            "次へ" to R.drawable.ic_ime_tab,
+            "前へ" to R.drawable.ic_ime_previous,
+            "完了" to R.drawable.ic_ime_done,
+            "↵" to R.drawable.ic_ime_enter,
+            "不明ラベル" to R.drawable.ic_ime_enter
+        )
+        for ((label, expectedIcon) in expectedIcons) {
+            assertEquals(expectedIcon, KeyboardLayouts.resolveEnterIcon(label))
+            for (mode in KeyboardInputMode.entries) {
+                val grid = KeyboardLayouts.build(
+                    mode = mode,
+                    shiftState = ShiftState.OFF,
+                    symbolsPage = 0,
+                    enterLabel = label,
+                    spaceLabel = "空白",
+                    showLongPressEditBadges = false
+                )
+                val enterKey = grid.keys.first { it.action == KeyAction.EnterKey }
+                assertEquals(
+                    "Mode $mode with enterLabel='$label' must render icon",
+                    expectedIcon,
+                    enterKey.iconRes
+                )
+            }
+        }
+    }
+
+    @Test
+    fun liveMirrorSegmentHelperPartiallyUnconvertsTailAndSnapshotsWithoutRevertingWholeSentence() {
+        // 1. Anchor alignment with repeated Hiragana ("はははげんき" -> "母は元気") picks proportional match
+        val hahaSegs = LiveMirrorSegmentHelper.alignReadingAndSurface("はははげんき", "母は元気")
+        assertEquals(
+            listOf("はは" to "母", "は" to "は", "げんき" to "元気"),
+            hahaSegs.map { it.reading to it.surface }
+        )
+
+        // 2. Trailing Hiragana BS ("今日は天気がいい" -> BS -> "今日は天気がい") keeps entire front converted
+        val weatherSegs = LiveMirrorSegmentHelper.buildRefinedSegments("きょうはてんきがいい", "今日は天気がいい")
+        val afterTailHiraBs = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはてんきがいい",
+            oldSegments = weatherSegs,
+            newPreedit = "きょうはてんきがい",
+            newCursor = 9
+        )
+        assertEquals("今日は天気がい", afterTailHiraBs.displayText)
+        assertEquals(7, afterTailHiraBs.displayCursor)
+        assertFalse(afterTailHiraBs.isFullyConverted)
+
+        // 3. Trailing Kanji word BS ("今日はいい天気" -> BS -> "今日はいいてん" -> BS -> "今日はいいて")
+        val snapshots = mapOf(
+            "きょうは" to "今日は",
+            "きょうはいい" to "今日はいい",
+            "きょうはいいてんき" to "今日はいい天気",
+            "きょうはいいてんきだ" to "今日はいい天気だ"
+        )
+        val segs1 = LiveMirrorSegmentHelper.buildRefinedSegments("きょうはいいてんき", "今日はいい天気", snapshots)
+        assertEquals(
+            listOf("きょう" to "今日", "はいい" to "はいい", "てんき" to "天気"),
+            segs1.map { it.reading to it.surface }
+        )
+        val bs1 = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいてんき",
+            oldSegments = segs1,
+            newPreedit = "きょうはいいてん",
+            newCursor = 8,
+            snapshots = snapshots
+        )
+        assertEquals("今日はいいてん", bs1.displayText)
+        assertEquals(7, bs1.displayCursor)
+        assertFalse(bs1.isFullyConverted)
+
+        val bs2 = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいてん",
+            oldSegments = bs1.updatedSegments,
+            newPreedit = "きょうはいいて",
+            newCursor = 7,
+            snapshots = snapshots
+        )
+        assertEquals("今日はいいて", bs2.displayText)
+        assertFalse(bs2.isFullyConverted)
+
+        val bs3 = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいて",
+            oldSegments = bs2.updatedSegments,
+            newPreedit = "きょうはいい",
+            newCursor = 6,
+            snapshots = snapshots
+        )
+        assertEquals("今日はいい", bs3.displayText)
+        assertTrue(bs3.isFullyConverted)
+
+        // 4. Exact snapshot hit for compound nouns without Hiragana boundaries ("東京都" -> BS -> "東京")
+        val compoundSnaps = mapOf("とうきょう" to "東京", "とうきょうと" to "東京都")
+        val tokyoSegs = LiveMirrorSegmentHelper.buildRefinedSegments("とうきょうと", "東京都", compoundSnaps)
+        assertEquals(listOf("とうきょう" to "東京", "と" to "都"), tokyoSegs.map { it.reading to it.surface })
+        val tokyoBs = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "とうきょうと",
+            oldSegments = tokyoSegs,
+            newPreedit = "とうきょう",
+            newCursor = 5,
+            snapshots = compoundSnaps
+        )
+        assertEquals("東京", tokyoBs.displayText)
+        assertTrue(tokyoBs.isFullyConverted)
+
+        // 5. Dakuten mutation on tail word keeps prefix converted ("今日は橋" -> ゛ -> "今日ははじ")
+        val hashiSegs = LiveMirrorSegmentHelper.buildRefinedSegments("きょうははし", "今日は橋")
+        val dakutenEdit = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうははし",
+            oldSegments = hashiSegs,
+            newPreedit = "きょうははじ",
+            newCursor = 6
+        )
+        assertEquals("今日ははじ", dakutenEdit.displayText)
+    }
+
+    @Test
+    fun liveMirrorMidCursorNavigationEditAndBackspaceTimingWorkAccurately() {
+        val segs = LiveMirrorSegmentHelper.buildRefinedSegments("きょうはいいてんき", "今日はいい天気")
+
+        // Moving cursor inside "今日" (reading idx 2: きょ|うはいい天気) unconverts ONLY "今日", keeping "はいい天気"
+        val cursorInFirst = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいてんき",
+            oldSegments = segs,
+            newPreedit = "きょうはいいてんき",
+            newCursor = 2
+        )
+        assertEquals("きょうはいい天気", cursorInFirst.displayText)
+        assertEquals(2, cursorInFirst.displayCursor)
+        assertEquals(segs, cursorInFirst.updatedSegments)
+
+        // Moving cursor out to boundary (idx 3: 今日|はいい天気) restores "今日" automatically
+        val cursorAtBoundary = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいてんき",
+            oldSegments = cursorInFirst.updatedSegments,
+            newPreedit = "きょうはいいてんき",
+            newCursor = 3
+        )
+        assertEquals("今日はいい天気", cursorAtBoundary.displayText)
+        assertEquals(2, cursorAtBoundary.displayCursor)
+
+        // Deleting & inserting inside "今日" ("きょ|うはいい天気" -> BS -> "き|うはいい天気" -> insert の -> "きの|うはいい天気")
+        val midBs = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きょうはいいてんき",
+            oldSegments = segs,
+            newPreedit = "きうはいいてんき",
+            newCursor = 1
+        )
+        assertEquals("きうはいい天気", midBs.displayText)
+        assertEquals(1, midBs.displayCursor)
+
+        val midInsert = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = "きうはいいてんき",
+            oldSegments = midBs.updatedSegments,
+            newPreedit = "きのうはいいてんき",
+            newCursor = 2
+        )
+        assertEquals("きのうはいい天気", midInsert.displayText)
+        assertEquals(2, midInsert.displayCursor)
+
+        // Backspace settle delay extends to at least 550ms (~500-600ms) while preserving normal speed otherwise
+        assertEquals(
+            MiniImeService.MIRROR_BACKSPACE_SETTLE_DELAY_MS,
+            MiniImeService.resolveMirrorEditorSettleMs(220, "きょうはいいてん", afterBackspace = true)
+        )
+        assertEquals(
+            600L,
+            MiniImeService.resolveMirrorEditorSettleMs(600, "きょうはいいてん", afterBackspace = true)
+        )
+        assertEquals(
+            220L,
+            MiniImeService.resolveMirrorEditorSettleMs(220, "きょうはいいてん", afterBackspace = false)
+        )
+        assertEquals(
+            MiniImeService.MIRROR_BACKSPACE_DEBOUNCE_MS,
+            MiniImeService.resolveAiDebounceMs(200, mirrorModeActive = true, preedit = "きょうはいいてん", afterBackspace = true)
+        )
+        assertEquals(
+            MiniImeService.MIRROR_BACKGROUND_DEBOUNCE_CAP_MS,
+            MiniImeService.resolveAiDebounceMs(200, mirrorModeActive = true, preedit = "きょうはいいてん", afterBackspace = false)
+        )
+    }
+
+    @Test
+    fun experimentalTypoPreventionPhysicsCalibrationProbableKeysAndAiAssistWorkSafely() {
+        // 0. All 4 experimental toggles default ON and can be toggled OFF independently
+        val defaults = ImeSettings()
+        assertTrue(defaults.spatialTypoCorrectionEnabled)
+        assertTrue(defaults.liftoffDriftFilterEnabled)
+        assertTrue(defaults.autoFlickAngleCalibrationEnabled)
+        assertTrue(defaults.autoHitboxCalibrationEnabled)
+
+        // 1. TouchCalibrationStore clamps offsets (±4.5dp) & flick angles (±15°), ignores outliers, resets cleanly
+        val store = TouchCalibrationStore(storageFile = null)
+        repeat(20) {
+            store.recordConfirmed12KeySample(
+                groupIndex = 0,
+                rawDxDp = 9.0f,
+                rawDyDp = 12.0f,
+                flickAngleErrorDeg = -22f,
+                learnHitbox = true,
+                learnFlickAngle = true
+            )
+        }
+        val cal0 = store.current().twelveKey[0]!!
+        assertEquals(20, cal0.tapSamples)
+        assertEquals(20, cal0.flickSamples)
+        assertTrue(cal0.offsetXdp in 3.5f..TouchCalibrationStore.MAX_HITBOX_OFFSET_DP)
+        assertTrue(cal0.offsetYdp in 3.5f..TouchCalibrationStore.MAX_HITBOX_OFFSET_DP)
+        assertTrue(cal0.flickAngleDeg in -TouchCalibrationStore.MAX_FLICK_ANGLE_DEG..-12f)
+
+        // Outliers (> 18dp offset or > 30° angle) are ignored
+        val beforeOutlier = store.current().twelveKey[0]!!
+        store.recordConfirmed12KeySample(0, rawDxDp = 25f, rawDyDp = 25f, flickAngleErrorDeg = 48f, learnHitbox = true, learnFlickAngle = true)
+        assertEquals(beforeOutlier, store.current().twelveKey[0])
+
+        // Disabled flag returns exact ergonomic baseline (0dp, 2.5dp) and 0° angle
+        assertEquals(0f to TouchFlickPhysics.THUMB_Y_BIAS_DP, TouchFlickPhysics.effective12KeyBiasDp(cal0, autoHitboxEnabled = false))
+        assertEquals(0f, TouchFlickPhysics.effectiveFlickAngleDeg(cal0, autoAngleEnabled = false), 0.001f)
+
+        store.resetAll()
+        assertEquals(0, store.current().totalTapSamples)
+        assertEquals(0, store.current().totalFlickSamples)
+
+        // 2. Lift-off drift filter suppresses final-18ms roll-off on taps & keeps ultra-fast flicks
+        val density = 3f
+        val tapRollOff = TouchFlickPhysics.filterLiftoffPoint(
+            downX = 100f, downY = 100f, downTimeMs = 1000L,
+            upX = 165f, upY = 102f, upTimeMs = 1090L, // jumped +21.6dp sideways in final 16ms!
+            recentSamples = listOf(
+                TouchSample(100f, 100f, 1000L),
+                TouchSample(104f, 101f, 1074L) // settled in center 16ms earlier
+            ),
+            baseThresholdDp = 19f,
+            density = density
+        )
+        assertEquals(104f, tapRollOff.first, 0.01f)
+
+        val fastGenuineFlick = TouchFlickPhysics.filterLiftoffPoint(
+            downX = 100f, downY = 100f, downTimeMs = 1000L,
+            upX = 175f, upY = 100f, upTimeMs = 1034L, // 34ms ultra-fast flick -> untouched!
+            recentSamples = listOf(TouchSample(100f, 100f, 1000L)),
+            baseThresholdDp = 19f,
+            density = density
+        )
+        assertEquals(175f, fastGenuineFlick.first, 0.01f)
+
+        // 3. Learned right-thumb flick angle (-12°) turns a tilted UP flick back to UP
+        val tiltedDxPx = -22f * density
+        val tiltedDyPx = -20f * density
+        assertEquals(
+            FlickDirection.LEFT,
+            TouchFlickPhysics.evaluateFlickDirection(tiltedDxPx, tiltedDyPx, 100L, FlickDirection.CENTER, 19f, density, groupIndex = 0, angleCompensationDeg = 0f)
+        )
+        assertEquals(
+            FlickDirection.UP,
+            TouchFlickPhysics.evaluateFlickDirection(tiltedDxPx, tiltedDyPx, 100L, FlickDirection.CENTER, 19f, density, groupIndex = 0, angleCompensationDeg = -12f)
+        )
+
+        // 4. Mozc ProbableKeyEvent spatial probability calculation (12-key diagonal + QWERTY)
+        val diagProbs = TouchFlickPhysics.compute12KeyProbableKeys(
+            groupIndex = 0, // あ row: UP=';', RIGHT=':'
+            primaryDirection = FlickDirection.UP,
+            dxPx = 22f * density,
+            dyPx = -26f * density,
+            baseThresholdDp = 19f,
+            density = density,
+            angleCompensationDeg = 0f,
+            touchAdjX = 150f,
+            touchAdjY = 150f,
+            keyWidthPx = 100f,
+            keyHeightPx = 100f,
+            neighborGroups = emptyList()
+        )
+        assertTrue(diagProbs.size >= 2)
+        assertEquals(';'.code, diagProbs[0].keyCode) // primary UP
+        assertTrue(diagProbs.any { it.keyCode == ':'.code }) // secondary RIGHT
+        assertTrue(diagProbs.sumOf { it.probability } <= 0.991)
+
+        val qwertyProbs = TouchFlickPhysics.computeQwertyProbableKeys(
+            primaryKeyCode = 't'.code,
+            touchAdjX = 95f, // right edge of 't' [0..100], 5px from 'y' [100..200]
+            touchAdjY = 50f,
+            keyWidthPx = 100f,
+            neighborKeys = listOf(
+                SpatialKeyCandidate('r'.code, -100f, 0f, 0f, 100f),
+                SpatialKeyCandidate('t'.code, 0f, 0f, 100f, 100f),
+                SpatialKeyCandidate('y'.code, 100f, 0f, 200f, 100f)
+            )
+        )
+        assertTrue(qwertyProbs.size >= 2)
+        assertEquals('t'.code, qwertyProbs[0].keyCode)
+        assertTrue(qwertyProbs.any { it.keyCode == 'y'.code })
+        assertTrue(qwertyProbs.sumOf { it.probability } <= 0.991)
+
+        // 5. Live Conversion AI typo assist adopts #1 Mozc TYPING_CORRECTION reading & respects all guards
+        val mozcTypoCands = listOf(
+            CandidateItem(0, "マンション", reading = "まんしょん", isTypingCorrection = true),
+            CandidateItem(1, "やんしょん", reading = "")
+        )
+        assertEquals(
+            "まんしょん",
+            MiniImeService.resolveAiInputReading("やんしょん", mozcTypoCands, spatialTypoCorrectionEnabled = true, hasLearnedPreference = false)
+        )
+        assertEquals(
+            "やんしょん",
+            MiniImeService.resolveAiInputReading("やんしょん", mozcTypoCands, spatialTypoCorrectionEnabled = false, hasLearnedPreference = false)
+        )
+        assertEquals(
+            "やんしょん",
+            MiniImeService.resolveAiInputReading("やんしょん", mozcTypoCands, spatialTypoCorrectionEnabled = true, hasLearnedPreference = true)
+        )
+        val forwardTypoCand = listOf(
+            CandidateItem(0, "マンション管理", reading = "まんしょんかんり", isTypingCorrection = true)
+        )
+        assertEquals(
+            "やんしょん",
+            MiniImeService.resolveAiInputReading("やんしょん", forwardTypoCand, spatialTypoCorrectionEnabled = true, hasLearnedPreference = false)
+        )
+        val shortTypoCand = listOf(
+            CandidateItem(0, "運", reading = "うん", isTypingCorrection = true)
+        )
+        assertEquals(
+            "えん",
+            MiniImeService.resolveAiInputReading("えん", shortTypoCand, spatialTypoCorrectionEnabled = true, hasLearnedPreference = false)
+        )
+    }
+
+    @Test
+    fun liveMirrorSplitAtCursorCommitsPrefixOnlyAndPreservesTrailingConvertedSegments() {
+        val segs = LiveMirrorSegmentHelper.buildRefinedSegments("きょうはいいてんき", "今日はいい天気")
+
+        // 0. Cursor at start (0) or end returns null -> full-sentence commit
+        assertEquals(null, LiveMirrorSegmentHelper.splitAtCursor("きょうはいいてんき", segs, 0))
+        assertEquals(null, LiveMirrorSegmentHelper.splitAtCursor("きょうはいいてんき", segs, 9))
+
+        // 1. Cursor at clean segment boundary ("今日はいい|天気", cursor=6): 0ms commit "今日はいい", keep "天気"
+        val cleanSplit = LiveMirrorSegmentHelper.splitAtCursor("きょうはいいてんき", segs, 6)!!
+        assertEquals("きょうはいい", cleanSplit.prefixReading)
+        assertEquals("今日はいい", cleanSplit.prefixDisplayText)
+        assertFalse(cleanSplit.prefixNeedsConversion)
+        assertEquals("てんき", cleanSplit.suffixReading)
+        assertEquals("天気", cleanSplit.suffixDisplayText)
+        assertFalse(cleanSplit.suffixNeedsConversion)
+
+        // Backspace on the preserved trailing "天気" still partially unconverts cleanly to "てん"
+        val afterTrailingBs = LiveMirrorSegmentHelper.projectEdit(
+            oldPreedit = cleanSplit.suffixReading,
+            oldSegments = cleanSplit.suffixSegments,
+            newPreedit = "てん",
+            newCursor = 2
+        )
+        assertEquals("てん", afterTrailingBs.displayText)
+
+        // 2. Edited prefix ("きのう|はいい天気"): prefix needs AI conversion, trailing "はいい天気" stays converted!
+        val midBs = LiveMirrorSegmentHelper.projectEdit("きょうはいいてんき", segs, "きうはいいてんき", 1)
+        val midEdited = LiveMirrorSegmentHelper.projectEdit("きうはいいてんき", midBs.updatedSegments, "きのうはいいてんき", 3)
+        val editedSplit = LiveMirrorSegmentHelper.splitAtCursor("きのうはいいてんき", midEdited.updatedSegments, 3)!!
+        assertEquals("きのう", editedSplit.prefixReading)
+        assertEquals("きのう", editedSplit.prefixDisplayText)
+        assertTrue(editedSplit.prefixNeedsConversion)
+        assertEquals("はいいてんき", editedSplit.suffixReading)
+        assertEquals("はいい天気", editedSplit.suffixDisplayText)
+        assertFalse(editedSplit.suffixNeedsConversion)
+
+        // 3. Split inside converted word ("きょ|うはいい天気", cursor=2): prefix converts, suffix keeps "はいい天気"
+        val innerSplit = LiveMirrorSegmentHelper.splitAtCursor("きょうはいいてんき", segs, 2)!!
+        assertEquals("きょ", innerSplit.prefixReading)
+        assertEquals("きょ", innerSplit.prefixDisplayText)
+        assertTrue(innerSplit.prefixNeedsConversion)
+        assertEquals("うはいいてんき", innerSplit.suffixReading)
+        assertEquals("うはいい天気", innerSplit.suffixDisplayText)
+        assertTrue(innerSplit.suffixNeedsConversion)
+
+        // 4. 1-char prefix ("き|ょうはいい天気", cursor=1): 1-char commits raw without conversion
+        val oneCharSplit = LiveMirrorSegmentHelper.splitAtCursor("きょうはいいてんき", segs, 1)!!
+        assertEquals("き", oneCharSplit.prefixReading)
+        assertEquals("き", oneCharSplit.prefixDisplayText)
+        assertFalse(oneCharSplit.prefixNeedsConversion)
+        assertEquals("ょうはいいてんき", oneCharSplit.suffixReading)
+        assertEquals("ょうはいい天気", oneCharSplit.suffixDisplayText)
+        assertTrue(oneCharSplit.suffixNeedsConversion)
+    }
+
+    @Test
+    fun englishUserDictionaryAndBottomRowAtSlashKeysAndLongPressPrefillWorkCleanly() {
+        // 1. EN_QWERTY Row 3 places '@' right of ',' and '/' left of '.', summing cleanly to 10.0
+        val enGrid = KeyboardLayouts.build(
+            mode = KeyboardInputMode.EN_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "English",
+            showLongPressEditBadges = false
+        )
+        val row3 = enGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
+        val labels = row3.map { it.label }
+        assertEquals(listOf("あa", "123", ",", "@", "English", "/", ".", "↵"), labels)
+        val totalWeight = row3.sumOf { it.weight.toDouble() }
+        assertEquals(10.0, totalWeight, 0.001)
+        val commaIdx = labels.indexOf(",")
+        val atIdx = labels.indexOf("@")
+        val slashIdx = labels.indexOf("/")
+        val dotIdx = labels.indexOf(".")
+        assertEquals(commaIdx + 1, atIdx)
+        assertEquals(dotIdx - 1, slashIdx)
+        assertEquals("@", (row3[atIdx].action as KeyAction.CharKey).primary)
+        assertEquals("/", (row3[slashIdx].action as KeyAction.CharKey).primary)
+
+        // 2. English mode User Dictionary lookup: case-insensitive exact & forward match, preserves word casing,
+        //    blocks 1-char hijacks, and recognizes symbol/digit shortcut readings via hasMatchingReading.
+        val userDict = listOf(
+            UserDictWord("mail", "taro@example.com", "短縮よみ"),
+            UserDictWord("g", "gmail.com", "短縮よみ"),
+            UserDictWord("myaddr", "123 Example St", "名詞"),
+            UserDictWord("@g", "@gmail.com", "記号"),
+            UserDictWord("tel1", "090-1234-5678", "名詞")
+        )
+        val baseEn = listOf(
+            CandidateItem(0, "Mail", reading = "Mail"),
+            CandidateItem(1, "Mailed", reading = "Mail")
+        )
+        val rankedExact = io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.filterAndRank(
+            preedit = "Mail",
+            candidates = baseEn,
+            userDictEntries = userDict
+        )
+        assertEquals("taro@example.com", rankedExact[0].value)
+        assertTrue(rankedExact[0].isFromUserDictionary)
+        assertTrue(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasExactReading("MAIL", userDict))
+
+        // 1-char English reading "g" must trigger on "g" but NOT hijack "go"
+        val rankedG = io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.filterAndRank(
+            preedit = "g",
+            candidates = listOf(CandidateItem(0, "g", reading = "g")),
+            userDictEntries = userDict
+        )
+        assertEquals("gmail.com", rankedG[0].value)
+        val rankedGo = io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.filterAndRank(
+            preedit = "go",
+            candidates = listOf(CandidateItem(0, "go", reading = "go")),
+            userDictEntries = userDict
+        )
+        assertFalse(rankedGo.any { it.value == "gmail.com" })
+
+        // Forward match for 50%+ typed English reading ("mya" -> "myaddr")
+        val rankedForward = io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.filterAndRank(
+            preedit = "mya",
+            candidates = listOf(CandidateItem(0, "mya", reading = "mya")),
+            userDictEntries = userDict
+        )
+        assertTrue(rankedForward.any { it.value == "123 Example St" && it.reading == "myaddr" })
+
+        // Symbol & digit readings trigger hasMatchingReading only when registered
+        assertTrue(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasMatchingReading("@", userDict))
+        assertTrue(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasMatchingReading("@g", userDict))
+        assertTrue(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasMatchingReading("tel1", userDict))
+        assertFalse(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasMatchingReading("/", userDict))
+        assertFalse(io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.hasMatchingReading("1", userDict))
+
+        // 3. Long-press dictionary prefill normalizes composing reading cleanly
+        val (jaReading, jaWord) = MiniImeService.resolveDictionaryPrefill(
+            currentPreedit = "すいーと",
+            candidate = CandidateItem(0, "Sweet", reading = "")
+        )
+        assertEquals("すいーと", jaReading)
+        assertEquals("Sweet", jaWord)
+
+        val (enReading, enWord) = MiniImeService.resolveDictionaryPrefill(
+            currentPreedit = "Mail",
+            candidate = CandidateItem(0, "taro@example.com", reading = "")
+        )
+        assertEquals("mail", enReading)
+        assertEquals("taro@example.com", enWord)
+
+        val (zeroQueryReading, zeroQueryWord) = MiniImeService.resolveDictionaryPrefill(
+            currentPreedit = "",
+            candidate = CandidateItem(0, "おはよう", reading = "おは")
+        )
+        assertEquals("おは", zeroQueryReading)
+        assertEquals("おはよう", zeroQueryWord)
+    }
+
+    @Test
+    fun toolbarInsertBetweenVisibleHiddenSeparationAndRetiredOneHandedWorkCleanly() {
+        // 1. Edge vs center drop-mode classification
+        assertEquals(ToolbarDropMode.INSERT_BEFORE, ToolbarOrderHelper.classifySlotDropMode(0.05f))
+        assertEquals(ToolbarDropMode.INSERT_BEFORE, ToolbarOrderHelper.classifySlotDropMode(0.27f))
+        assertEquals(ToolbarDropMode.SWAP, ToolbarOrderHelper.classifySlotDropMode(0.28f))
+        assertEquals(ToolbarDropMode.SWAP, ToolbarOrderHelper.classifySlotDropMode(0.50f))
+        assertEquals(ToolbarDropMode.SWAP, ToolbarOrderHelper.classifySlotDropMode(0.72f))
+        assertEquals(ToolbarDropMode.INSERT_AFTER, ToolbarOrderHelper.classifySlotDropMode(0.73f))
+        assertEquals(ToolbarDropMode.INSERT_AFTER, ToolbarOrderHelper.classifySlotDropMode(0.98f))
+
+        // 2. Retired ONE_HANDED is always excluded from normalized, visible, and hidden lists even if restored from backup
+        val legacySettings = ImeSettings(
+            toolbarItems = listOf(ToolbarActionId.ONE_HANDED) + ImeSettings.defaultToolbarItems(),
+            hiddenToolbarItems = ImeSettings.defaultHiddenToolbarItems() + ToolbarActionId.ONE_HANDED
+        )
+        assertFalse(ToolbarActionId.ONE_HANDED in legacySettings.normalizedToolbarItems())
+        assertFalse(ToolbarActionId.ONE_HANDED in legacySettings.visibleToolbarItems())
+        assertFalse(ToolbarActionId.ONE_HANDED in legacySettings.hiddenToolbarItemsList())
+
+        // 3. Insert-between inside top row shifts following items smoothly instead of swapping
+        val base = ImeSettings()
+        val top0 = base.visibleToolbarItems().take(6)
+        // Insert slot #4 (top0[4]) BEFORE slot #1 (top0[1]) -> [top0[0], top0[4], top0[1], top0[2], top0[3], top0[5]]
+        val insertedBefore = ToolbarOrderHelper.reorderOnDrop(
+            settings = base,
+            dragged = top0[4],
+            target = top0[1],
+            targetIsTopBar = true,
+            dropMode = ToolbarDropMode.INSERT_BEFORE
+        )
+        assertEquals(
+            listOf(top0[0], top0[4], top0[1], top0[2], top0[3], top0[5]),
+            insertedBefore.visibleToolbarItems().take(6)
+        )
+
+        // Insert a previously hidden item AFTER slot #0 -> unhides it and shifts slot #1..#4 right, bumping slot #5 to row 2
+        val hiddenAction = ToolbarActionId.LINE_START
+        assertTrue(hiddenAction in base.hiddenToolbarItems)
+        val insertedHiddenAfter = ToolbarOrderHelper.reorderOnDrop(
+            settings = base,
+            dragged = hiddenAction,
+            target = top0[0],
+            targetIsTopBar = true,
+            dropMode = ToolbarDropMode.INSERT_AFTER
+        )
+        assertFalse(hiddenAction in insertedHiddenAfter.hiddenToolbarItems)
+        assertEquals(
+            listOf(top0[0], hiddenAction, top0[1], top0[2], top0[3], top0[4]),
+            insertedHiddenAfter.visibleToolbarItems().take(6)
+        )
+        assertEquals(top0[5], insertedHiddenAfter.visibleToolbarItems()[6])
+
+        // 4. Settings screen separated visible/hidden helpers: moveVisibleItem & setItemVisible
+        val movedVisible = ToolbarOrderHelper.moveVisibleItem(base, fromVisibleIndex = 5, toVisibleIndex = 1)
+        val movedTop = movedVisible.visibleToolbarItems().take(6)
+        assertEquals(listOf(top0[0], top0[5], top0[1], top0[2], top0[3], top0[4]), movedTop)
+
+        val afterHide = ToolbarOrderHelper.setItemVisible(base, top0[0], visible = false)
+        assertFalse(top0[0] in afterHide.visibleToolbarItems())
+        assertTrue(top0[0] in afterHide.hiddenToolbarItemsList())
+
+        val afterReShow = ToolbarOrderHelper.setItemVisible(afterHide, top0[0], visible = true)
+        assertTrue(top0[0] in afterReShow.visibleToolbarItems())
+        assertFalse(top0[0] in afterReShow.hiddenToolbarItemsList())
+        assertEquals(top0[0], afterReShow.visibleToolbarItems().last())
+    }
+
+    @Test
+    fun recommendedAiModelCatalogResolvesCuratedModelsAndFallbackCleanly() {
+        val models = RecommendedAiModelCatalog.models
+        assertEquals(3, models.size)
+        assertTrue(models.all { it.downloadUrl.startsWith("https://huggingface.co/") && it.downloadUrl.endsWith(".gguf?download=true") })
+
+        // Exact byte-size auto-identification restores friendly name & format for generic ggml-model-Q8_0.gguf
+        val (v35Name, v35Fmt) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat("ggml-model-Q8_0.gguf", 58_415_808L)
+        assertEquals("zenz-v3.5-xsmall (Q8_0)", v35Name)
+        assertEquals(ZenzaiPromptFormat.V3, v35Fmt)
+
+        val (xsmallName, xsmallFmt) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat("ggml-model-Q8_0 (1).gguf", 25_775_008L)
+        assertEquals("sweet-zenz-v1.2-xsmall (Q8_0)", xsmallName)
+        assertEquals(ZenzaiPromptFormat.SWEET_ZENZ, xsmallFmt)
+
+        val (smallName, smallFmt) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat("ggml-model-Q8_0.gguf", 98_970_144L)
+        assertEquals("sweet-zenz-v1.2-small (Q8_0)", smallName)
+        assertEquals(ZenzaiPromptFormat.SWEET_ZENZ, smallFmt)
+
+        // Unknown custom GGUF preserves filename & falls back to filename-based format detection
+        val (customName, customFmt) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat("my-custom-zenz-v2.gguf", 12_345_678L)
+        assertEquals("my-custom-zenz-v2.gguf", customName)
+        assertEquals(ZenzaiPromptFormat.V2, customFmt)
+    }
+
+    @Test
+    fun backupPayloadIncludesAndSanitizesTouchCalibrationData() {
+        val raw = TouchCalibrationProfile(
+            twelveKey = mapOf(
+                0 to KeyTouchCalibration(offsetXdp = 2.1f, offsetYdp = -1.4f, tapSamples = 42, flickAngleDeg = -6.5f, flickSamples = 18),
+                5 to KeyTouchCalibration(offsetXdp = 99f, offsetYdp = Float.NaN, tapSamples = 10, flickAngleDeg = -80f, flickSamples = 5),
+                99 to KeyTouchCalibration(offsetXdp = 1f, offsetYdp = 1f, tapSamples = 10, flickAngleDeg = 1f, flickSamples = 10)
+            )
+        )
+        val sanitized = TouchCalibrationStore.sanitizeProfile(raw)
+        assertEquals(2, sanitized.twelveKey.size)
+        assertFalse(99 in sanitized.twelveKey)
+        assertEquals(2.1f, sanitized.twelveKey[0]!!.offsetXdp, 0.001f)
+        assertEquals(-6.5f, sanitized.twelveKey[0]!!.flickAngleDeg, 0.001f)
+        assertEquals(TouchCalibrationStore.MAX_HITBOX_OFFSET_DP, sanitized.twelveKey[5]!!.offsetXdp, 0.001f)
+        assertEquals(0f, sanitized.twelveKey[5]!!.offsetYdp, 0.001f)
+        assertEquals(-TouchCalibrationStore.MAX_FLICK_ANGLE_DEG, sanitized.twelveKey[5]!!.flickAngleDeg, 0.001f)
+
+        // Round-trip through MiniImeBackupPayload JSON
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val payload = MiniImeBackupPayload(touchCalibration = sanitized)
+        val encoded = json.encodeToString(MiniImeBackupPayload.serializer(), payload)
+        val decoded = json.decodeFromString(MiniImeBackupPayload.serializer(), encoded)
+        assertEquals(4, decoded.formatVersion)
+        assertNotNull(decoded.touchCalibration)
+        assertEquals(52, decoded.touchCalibration!!.totalTapSamples)
+        assertEquals(23, decoded.touchCalibration!!.totalFlickSamples)
+
+        // Store replaceAll persists cleanly to disk and reloads identically
+        val tmpFile = java.io.File.createTempFile("touch_cal_backup_test", ".json")
+        try {
+            val writerStore = TouchCalibrationStore(storageFile = tmpFile)
+            writerStore.replaceAll(raw)
+            assertEquals(52, writerStore.current().totalTapSamples)
+
+            val readerStore = TouchCalibrationStore(storageFile = tmpFile)
+            readerStore.loadFromDisk()
+            assertEquals(52, readerStore.current().totalTapSamples)
+            assertEquals(23, readerStore.current().totalFlickSamples)
+            assertEquals(2.1f, readerStore.current().twelveKey[0]!!.offsetXdp, 0.001f)
+        } finally {
+            tmpFile.delete()
+        }
+    }
+}

@@ -1,0 +1,1070 @@
+package io.github.miniime.keyboard.ui.settings
+
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.SearchEnginePreset
+import io.github.miniime.keyboard.data.ToolbarActionId
+import io.github.miniime.keyboard.data.TouchCalibrationStore
+import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TypingSettingsScreen(
+    settings: ImeSettings,
+    calibrationStore: TouchCalibrationStore,
+    onUpdate: ((ImeSettings) -> ImeSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val calProfile by calibrationStore.profileFlow.collectAsState()
+    val anyTypoAssistEnabled = settings.spatialTypoCorrectionEnabled ||
+        settings.liftoffDriftFilterEnabled ||
+        settings.autoFlickAngleCalibrationEnabled ||
+        settings.autoHitboxCalibrationEnabled
+
+    SettingsSubScaffold(title = "入力・変換", onBack = onBack) { modifier ->
+        LazyColumn(modifier = modifier) {
+            item { SectionHeader("日本語入力") }
+            item {
+                SwitchSettingRow(
+                    title = "フリック入力のみ（トグル無効）",
+                    subtitle = "同じキーを連続タップしても文字が切り替わらず、高速に連打できます",
+                    checked = settings.jaFlickOnly,
+                    onCheckedChange = { v -> onUpdate { it.copy(jaFlickOnly = v) } }
+                )
+            }
+            item {
+                SliderSettingRow(
+                    title = "フリック感度（発動距離）",
+                    valueLabel = "${settings.flickSensitivityDp.roundToInt()} dp",
+                    value = settings.flickSensitivityDp,
+                    valueRange = 12f..40f,
+                    formatLabel = { "${it.roundToInt()} dp" },
+                    onValueChange = { v -> onUpdate { it.copy(flickSensitivityDp = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "日本語入力時も半角スペースを入力",
+                    subtitle = "空白キーで半角スペースを入力します（上フリックで全角スペース）",
+                    checked = settings.jaHalfWidthSpace,
+                    onCheckedChange = { v -> onUpdate { it.copy(jaHalfWidthSpace = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "カッコ入力時にカーソルを中へ移動",
+                    subtitle = "()・（）・「」・『』・【】を入力した直後に自動で中央へカーソル移動します",
+                    checked = settings.autoCursorInsideBrackets,
+                    onCheckedChange = { v -> onUpdate { it.copy(autoCursorInsideBrackets = v) } }
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("予測候補") }
+            item {
+                SwitchSettingRow(
+                    title = "予測候補に絵文字を表示",
+                    subtitle = "「わらう」「ありがとう」「ねこ」などの読みから絵文字を提案します",
+                    checked = settings.emojiCandidatesEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(emojiCandidatesEnabled = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "日本語入力から英語・固有名詞を提案",
+                    subtitle = "カタカナ英語・フレーズ・ブランド名や地名などを予測候補に表示します",
+                    checked = settings.jaEnglishCandidatesEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(jaEnglishCandidatesEnabled = v) } }
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("誤入力防止アシスト") }
+            item {
+                SwitchSettingRow(
+                    title = "誤入力防止アシスト",
+                    subtitle = "押しズレ・離し際のブレ・親指のクセを自動で補正します",
+                    checked = anyTypoAssistEnabled,
+                    onCheckedChange = { v ->
+                        onUpdate {
+                            it.copy(
+                                spatialTypoCorrectionEnabled = v,
+                                liftoffDriftFilterEnabled = v,
+                                autoFlickAngleCalibrationEnabled = v,
+                                autoHitboxCalibrationEnabled = v
+                            )
+                        }
+                    }
+                )
+            }
+            item {
+                ExpandableSettingsSection(
+                    title = "誤入力防止の詳細設定",
+                    subtitle = "各補正機能の個別設定と学習データのリセット"
+                ) {
+                    SwitchSettingRow(
+                        title = "タップ・フリックの位置補正",
+                        subtitle = "キーの境界寄りタップや斜めフリックの意図を読み取って候補を補正します",
+                        checked = settings.spatialTypoCorrectionEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(spatialTypoCorrectionEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "指を離す瞬間のブレを抑制",
+                        subtitle = "12キーで指を離す直前の急なズレを抑え、タップの誤フリックを防ぎます",
+                        checked = settings.liftoffDriftFilterEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(liftoffDriftFilterEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "フリック角度の自動学習",
+                        subtitle = "親指の動きに合わせたフリックの傾きをキーごとに自動学習します",
+                        checked = settings.autoFlickAngleCalibrationEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(autoFlickAngleCalibrationEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "タッチ位置（押しグセ）の自動学習",
+                        subtitle = "キーごとの押しやすい位置を自動学習して当たり判定を調整します（プライベート時は非学習）",
+                        checked = settings.autoHitboxCalibrationEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(autoHitboxCalibrationEnabled = v) } }
+                    )
+
+                    val avgAngleStr = String.format(Locale.US, "%+.1f°", calProfile.averageFlickAngleDeg)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "学習データ：タッチ位置 ${calProfile.totalTapSamples} 回 ／ フリック角度 ${calProfile.totalFlickSamples} 回（平均傾き $avgAngleStr）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            enabled = calProfile.totalTapSamples > 0 || calProfile.totalFlickSamples > 0,
+                            onClick = {
+                                calibrationStore.resetAll()
+                                Toast.makeText(context, "押しグセ・フリック角度の学習をリセットしました", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("押しグセ・角度学習をリセット")
+                        }
+                    }
+                }
+            }
+
+            item { HorizontalDivider(); SectionHeader("英語入力") }
+            item {
+                SwitchSettingRow(
+                    title = "最上段（Q〜P）の上フリックで数字を入力",
+                    subtitle = "英字モードで一番上の段を上フリックすると 1〜0 を素早く入力できます",
+                    checked = settings.enTopRowUpFlickNumber,
+                    onCheckedChange = { v -> onUpdate { it.copy(enTopRowUpFlickNumber = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "英語の自動修正",
+                    subtitle = "スペース・記号入力時にタイプミスをオフライン辞書で自動修正します",
+                    checked = settings.englishAutoCorrect,
+                    onCheckedChange = { v -> onUpdate { it.copy(englishAutoCorrect = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "文頭の自動大文字化",
+                    checked = settings.englishAutoCapitalize,
+                    onCheckedChange = { v -> onUpdate { it.copy(englishAutoCapitalize = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "候補選択後に自動で空白を挿入",
+                    subtitle = "英字入力で予測候補をタップしたとき、単語の後ろに半角スペースを自動挿入します",
+                    checked = settings.englishAutoSpaceAfterWord,
+                    onCheckedChange = { v -> onUpdate { it.copy(englishAutoSpaceAfterWord = v) } }
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("フィードバック") }
+            item {
+                SwitchSettingRow(
+                    title = "キー押下バイブレーション",
+                    checked = settings.hapticFeedbackEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(hapticFeedbackEnabled = v) } }
+                )
+            }
+            if (settings.hapticFeedbackEnabled) {
+                item {
+                    SliderSettingRow(
+                        title = "バイブレーション強度",
+                        valueLabel = "${settings.hapticStrengthMs} ms",
+                        value = settings.hapticStrengthMs.toFloat(),
+                        valueRange = 6f..40f,
+                        formatLabel = { "${it.roundToInt()} ms" },
+                        onValueChange = { v -> onUpdate { it.copy(hapticStrengthMs = v.roundToInt()) } }
+                    )
+                }
+            }
+            item {
+                SwitchSettingRow(
+                    title = "キー操作音",
+                    checked = settings.soundFeedbackEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(soundFeedbackEnabled = v) } }
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun GboardWuGesturesScreen(
+    settings: ImeSettings,
+    onUpdate: ((ImeSettings) -> ImeSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsSubScaffold(title = "ジェスチャー・操作", onBack = onBack) { modifier ->
+        LazyColumn(modifier = modifier) {
+            item { SectionHeader("カーソル移動（スペースバー）") }
+            item {
+                SwitchSettingRow(
+                    title = "左右カーソル移動",
+                    subtitle = "スペースキーを左右にスライドしてカーソルを移動します",
+                    checked = settings.spacebarTrackpadHorizontal,
+                    onCheckedChange = { v -> onUpdate { it.copy(spacebarTrackpadHorizontal = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "上下カーソル移動",
+                    subtitle = "スペースキーを上下にもスライドして行移動できます",
+                    checked = settings.spacebarTrackpadVertical,
+                    onCheckedChange = { v -> onUpdate { it.copy(spacebarTrackpadVertical = v) } }
+                )
+            }
+            item {
+                SliderSettingRow(
+                    title = "カーソル移動の感度（1文字あたりの距離）",
+                    valueLabel = "${settings.trackpadSensitivityDp.roundToInt()} dp",
+                    value = settings.trackpadSensitivityDp,
+                    valueRange = 8f..28f,
+                    formatLabel = { "${it.roundToInt()} dp" },
+                    onValueChange = { v -> onUpdate { it.copy(trackpadSensitivityDp = v) } }
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("削除ジェスチャー") }
+            item {
+                SwitchSettingRow(
+                    title = "Backspace 左スワイプで単語削除",
+                    subtitle = "Backspace キーから左にスライドしてまとめて削除します",
+                    checked = settings.backspaceSwipeDeleteWord,
+                    onCheckedChange = { v -> onUpdate { it.copy(backspaceSwipeDeleteWord = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "Backspace 右スワイプで削除を復元",
+                    subtitle = "スワイプ削除直後に Backspace を右スワイプすると元の文字を復元します",
+                    checked = settings.backspaceRightSwipeRestore,
+                    onCheckedChange = { v -> onUpdate { it.copy(backspaceRightSwipeRestore = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "Shift + Backspace でカーソル右を削除",
+                    subtitle = "Shift 有効時に Backspace を押すとカーソル右側の文字を削除します",
+                    checked = settings.shiftBackspaceForwardDelete,
+                    onCheckedChange = { v -> onUpdate { it.copy(shiftBackspaceForwardDelete = v) } }
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("編集ショートカット・その他") }
+            item {
+                SwitchSettingRow(
+                    title = "長押し編集ショートカット（QWERTY）",
+                    subtitle = "A: 全選択 / Z: 元に戻す / Y: やり直し / X: 切り取り / C: コピー / V: 貼り付け",
+                    checked = settings.longPressEditShortcuts,
+                    onCheckedChange = { v -> onUpdate { it.copy(longPressEditShortcuts = v) } }
+                )
+            }
+            item {
+                SwitchSettingRow(
+                    title = "候補バーの下スワイプでキーボードを閉じる",
+                    subtitle = "候補バー・ツールバー領域を下にスワイプすると即座に閉じます",
+                    checked = settings.candidateBarSwipeDownDismiss,
+                    onCheckedChange = { v -> onUpdate { it.copy(candidateBarSwipeDownDismiss = v) } }
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ToolbarAndUtilitiesScreen(
+    settings: ImeSettings,
+    onUpdate: ((ImeSettings) -> ImeSettings) -> Unit,
+    onBack: () -> Unit
+) {
+    var customSearchUrl by remember(settings.customSearchUrlTemplate) {
+        mutableStateOf(settings.customSearchUrlTemplate)
+    }
+
+    val visibleItems = remember(settings) { settings.visibleToolbarItems() }
+    val hiddenItems = remember(settings) { settings.hiddenToolbarItemsList() }
+    val row1Preview = visibleItems.take(ToolbarOrderHelper.TOP_ROW_SLOTS)
+    val row2Preview = visibleItems.drop(ToolbarOrderHelper.TOP_ROW_SLOTS).take(7)
+
+    val listState = rememberLazyListState()
+    var listTopInRoot by remember { mutableFloatStateOf(0f) }
+    var listBottomInRoot by remember { mutableFloatStateOf(0f) }
+
+    SettingsSubScaffold(title = "ツールバー・便利機能", onBack = onBack) { modifier ->
+        LazyColumn(
+            state = listState,
+            modifier = modifier.onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                listTopInRoot = pos.y
+                listBottomInRoot = pos.y + coords.size.height
+            }
+        ) {
+            item { SectionHeader("ツールバー プレビュー") }
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "1段目（常時表示・最大6個）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (row1Preview.isEmpty()) {
+                                Text("表示ボタンなし", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                row1Preview.forEach { action ->
+                                    Icon(
+                                        painter = painterResource(action.iconRes),
+                                        contentDescription = action.label,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (settings.twoRowToolbarEnabled && row2Preview.isNotEmpty()) {
+                            Text(
+                                "2段目（展開時・ピン留め時）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                row2Preview.forEach { action ->
+                                    Icon(
+                                        painter = painterResource(action.iconRes),
+                                        contentDescription = action.label,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(onClick = {
+                                onUpdate { s ->
+                                    val rest = s.normalizedToolbarItems().filterNot { it == ToolbarActionId.LIVE_CONVERSION }
+                                    s.copy(
+                                        toolbarItems = listOf(ToolbarActionId.LIVE_CONVERSION) + rest,
+                                        hiddenToolbarItems = s.hiddenToolbarItems - ToolbarActionId.LIVE_CONVERSION
+                                    )
+                                }
+                            }) {
+                                Text("ライブ変換を先頭へ")
+                            }
+                            OutlinedButton(onClick = {
+                                onUpdate { s ->
+                                    val editTop = listOf(
+                                        ToolbarActionId.SELECT_ALL,
+                                        ToolbarActionId.CUT,
+                                        ToolbarActionId.COPY,
+                                        ToolbarActionId.PASTE,
+                                        ToolbarActionId.UNDO,
+                                        ToolbarActionId.CLIPBOARD
+                                    )
+                                    val rest = s.normalizedToolbarItems().filterNot { it in editTop }
+                                    s.copy(
+                                        toolbarItems = editTop + rest,
+                                        hiddenToolbarItems = s.hiddenToolbarItems - editTop.toSet()
+                                    )
+                                }
+                            }) {
+                                Text("編集キーを1段目へ")
+                            }
+                            OutlinedButton(onClick = {
+                                onUpdate { s ->
+                                    val navKeys = ToolbarActionId.entries.filter { it.isNavigationEditKey }.toSet()
+                                    val showNav = !s.toolbarEditKeysEnabled
+                                    val nextHidden = if (showNav) s.hiddenToolbarItems - navKeys else s.hiddenToolbarItems + navKeys
+                                    s.copy(toolbarEditKeysEnabled = showNav, hiddenToolbarItems = nextHidden)
+                                }
+                            }) {
+                                Text(if (settings.toolbarEditKeysEnabled) "ナビキーを非表示" else "ナビキーを一括追加")
+                            }
+                            OutlinedButton(onClick = {
+                                onUpdate {
+                                    it.copy(
+                                        toolbarItems = ImeSettings.defaultToolbarItems(),
+                                        hiddenToolbarItems = ImeSettings.defaultHiddenToolbarItems(),
+                                        toolbarEditKeysEnabled = false
+                                    )
+                                }
+                            }) {
+                                Text("初期配置に戻す")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { SectionHeader("2段ツールバー") }
+            item {
+                SwitchSettingRow(
+                    title = "2段ツールバーを有効化",
+                    subtitle = "1段目の展開ボタンから2段目のツール群を開けるようにします",
+                    checked = settings.twoRowToolbarEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(twoRowToolbarEnabled = v) } }
+                )
+            }
+            if (settings.twoRowToolbarEnabled) {
+                item {
+                    SwitchSettingRow(
+                        title = "2段目を常に表示（ピン留め）",
+                        subtitle = "ツールバーの2段目を常に開いた状態に固定します",
+                        checked = settings.toolbarPinnedOpen,
+                        onCheckedChange = { v -> onUpdate { it.copy(toolbarPinnedOpen = v) } }
+                    )
+                }
+                if (!settings.toolbarPinnedOpen) {
+                    item {
+                        SwitchSettingRow(
+                            title = "ツールをタップしたら2段目を自動で閉じる",
+                            checked = settings.toolbarAutoCloseAfterTap,
+                            onCheckedChange = { v -> onUpdate { it.copy(toolbarAutoCloseAfterTap = v) } }
+                        )
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider()
+                SectionHeader("表示中のツール（${visibleItems.size}件）")
+                Text(
+                    text = "項目を長押しして上下にドラッグすると順番の移動・間への挿入ができます（上位6個が1段目に表示）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+            item {
+                if (visibleItems.isEmpty()) {
+                    Text(
+                        text = "表示中のツールがありません。下の「非表示のツール」から追加してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                } else {
+                    ReorderableVisibleToolbarList(
+                        items = visibleItems,
+                        listState = listState,
+                        listTopInRoot = listTopInRoot,
+                        listBottomInRoot = listBottomInRoot,
+                        onMove = { fromIdx, toIdx ->
+                            onUpdate { s ->
+                                ToolbarOrderHelper.moveVisibleItem(s, fromIdx, toIdx)
+                            }
+                        },
+                        onHide = { action ->
+                            onUpdate { s ->
+                                ToolbarOrderHelper.setItemVisible(s, action, visible = false)
+                            }
+                        }
+                    )
+                }
+            }
+
+            item {
+                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+                ExpandableSettingsSection(
+                    title = "非表示のツール（${hiddenItems.size}件）",
+                    subtitle = "「追加」を押すと表示中のツールへ加わります",
+                    initiallyExpanded = true
+                ) {
+                    if (hiddenItems.isEmpty()) {
+                        Text(
+                            text = "すべてのツールが表示中です。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            hiddenItems.forEach { action ->
+                                val utilityOffHint = when {
+                                    action == ToolbarActionId.CLIPBOARD && !settings.clipboardEnabled -> "クリップボード機能オフ"
+                                    action == ToolbarActionId.WEB_SEARCH && !settings.floatingWebSearchEnabled -> "Web 検索機能オフ"
+                                    else -> null
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(action.iconRes),
+                                            contentDescription = action.label,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = action.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (utilityOffHint != null) {
+                                                Text(
+                                                    text = utilityOffHint,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                onUpdate { s ->
+                                                    val shown = ToolbarOrderHelper.setItemVisible(s, action, visible = true)
+                                                    when (action) {
+                                                        ToolbarActionId.CLIPBOARD -> shown.copy(clipboardEnabled = true)
+                                                        ToolbarActionId.WEB_SEARCH -> shown.copy(floatingWebSearchEnabled = true)
+                                                        else -> shown
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("追加")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+
+            item { HorizontalDivider(); SectionHeader("クリップボード") }
+            item {
+                SwitchSettingRow(
+                    title = "クリップボード履歴を有効化",
+                    subtitle = "機密・パスワードのコピー内容は自動で除外されます",
+                    checked = settings.clipboardEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(clipboardEnabled = v) } }
+                )
+            }
+            if (settings.clipboardEnabled) {
+                item {
+                    SliderSettingRow(
+                        title = "最大保持件数（未ピン）",
+                        valueLabel = "${settings.clipboardMaxItems} 件",
+                        value = settings.clipboardMaxItems.toFloat(),
+                        valueRange = 10f..500f,
+                        formatLabel = { "${it.roundToInt()} 件" },
+                        onValueChange = { v -> onUpdate { it.copy(clipboardMaxItems = v.roundToInt()) } }
+                    )
+                }
+                item {
+                    Text(
+                        "保持期間",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            1 to "1時間",
+                            24 to "24時間",
+                            168 to "7日",
+                            720 to "30日",
+                            -1 to "無制限"
+                        ).forEach { (hours, label) ->
+                            FilterChip(
+                                selected = settings.clipboardRetentionHours == hours,
+                                onClick = { onUpdate { it.copy(clipboardRetentionHours = hours) } },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+                item {
+                    ExpandableSettingsSection(
+                        title = "クリップボードの詳細設定",
+                        subtitle = "1件あたりの文字数上限・プレビュー行数"
+                    ) {
+                        SliderSettingRow(
+                            title = "1件あたりの最大文字数",
+                            valueLabel = "${settings.clipboardMaxCharsPerItem} 文字",
+                            value = settings.clipboardMaxCharsPerItem.toFloat(),
+                            valueRange = 200f..10000f,
+                            formatLabel = { "${it.roundToInt()} 文字" },
+                            onValueChange = { v -> onUpdate { it.copy(clipboardMaxCharsPerItem = v.roundToInt()) } }
+                        )
+                        SliderSettingRow(
+                            title = "プレビュー表示行数",
+                            valueLabel = "${settings.clipboardPreviewLines} 行",
+                            value = settings.clipboardPreviewLines.toFloat(),
+                            valueRange = 1f..5f,
+                            formatLabel = { "${it.roundToInt()} 行" },
+                            onValueChange = { v -> onUpdate { it.copy(clipboardPreviewLines = v.roundToInt()) } }
+                        )
+                    }
+                }
+            }
+
+            item { HorizontalDivider(); SectionHeader("Web 検索") }
+            item {
+                SwitchSettingRow(
+                    title = "Web 検索バーを有効化",
+                    subtitle = "キーボード本体はオフラインのまま、端末のブラウザで検索を開きます",
+                    checked = settings.floatingWebSearchEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(floatingWebSearchEnabled = v) } }
+                )
+            }
+            if (settings.floatingWebSearchEnabled) {
+                item {
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SearchEnginePreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = settings.searchEnginePreset == preset,
+                                onClick = { onUpdate { it.copy(searchEnginePreset = preset) } },
+                                label = { Text(preset.label) }
+                            )
+                        }
+                    }
+                }
+                if (settings.searchEnginePreset == SearchEnginePreset.CUSTOM) {
+                    item {
+                        OutlinedTextField(
+                            value = customSearchUrl,
+                            onValueChange = {
+                                customSearchUrl = it
+                                onUpdate { s -> s.copy(customSearchUrlTemplate = it) }
+                            },
+                            label = { Text("検索URLテンプレート（%s に検索語が入ります）") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            singleLine = true
+                        )
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ReorderableVisibleToolbarList(
+    items: List<ToolbarActionId>,
+    listState: LazyListState,
+    listTopInRoot: Float,
+    listBottomInRoot: Float,
+    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
+    onHide: (ToolbarActionId) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val latestItems by rememberUpdatedState(items)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestListTop by rememberUpdatedState(listTopInRoot)
+    val latestListBottom by rememberUpdatedState(listBottomInRoot)
+
+    val itemTops = remember { mutableStateMapOf<Int, Float>() }
+    val itemHeights = remember { mutableStateMapOf<Int, Float>() }
+
+    var columnTopInRoot by remember { mutableFloatStateOf(0f) }
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
+    var dragStartPointerY by remember { mutableFloatStateOf(0f) }
+    var currentPointerY by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var targetGap by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(items.size) {
+        itemTops.keys.removeAll { it >= items.size }
+        itemHeights.keys.removeAll { it >= items.size }
+    }
+
+    // Gentle auto-scroll when dragging near the top or bottom edge of the Settings list
+    LaunchedEffect(draggedIndex) {
+        if (draggedIndex == null) return@LaunchedEffect
+        val edgeThresholdPx = with(density) { 84.dp.toPx() }
+        val stepPx = with(density) { 9.dp.toPx() }
+        while (draggedIndex != null) {
+            val topBound = latestListTop + edgeThresholdPx
+            val bottomBound = latestListBottom - edgeThresholdPx
+            val pointerRootY = columnTopInRoot + currentPointerY
+            val delta = when {
+                topBound < bottomBound && pointerRootY < topBound -> -stepPx
+                topBound < bottomBound && pointerRootY > bottomBound -> stepPx
+                else -> 0f
+            }
+            if (delta != 0f) {
+                val consumed = listState.scrollBy(delta)
+                if (consumed != 0f) {
+                    currentPointerY += consumed
+                    dragOffsetY = currentPointerY - dragStartPointerY
+                    val nextGap = computeToolbarInsertGap(currentPointerY, latestItems.size, itemTops, itemHeights)
+                    if (nextGap != targetGap) {
+                        targetGap = nextGap
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    val activeInsertGap = targetGap?.takeIf { gap ->
+        val from = draggedIndex ?: return@takeIf false
+        gap != from && gap != from + 1
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .onGloballyPositioned { coords ->
+                columnTopInRoot = coords.positionInRoot().y
+            }
+            .pointerInput(items) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { startOffset ->
+                        val cur = latestItems
+                        val hit = (0 until cur.size).firstOrNull { idx ->
+                            val top = itemTops[idx] ?: return@firstOrNull false
+                            val h = itemHeights[idx] ?: return@firstOrNull false
+                            startOffset.y in top..(top + h)
+                        }
+                        if (hit != null) {
+                            draggedIndex = hit
+                            dragStartPointerY = startOffset.y
+                            currentPointerY = startOffset.y
+                            dragOffsetY = 0f
+                            targetGap = computeToolbarInsertGap(startOffset.y, cur.size, itemTops, itemHeights)
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val from = draggedIndex ?: return@detectDragGesturesAfterLongPress
+                        change.consume()
+                        currentPointerY = change.position.y
+                        dragOffsetY = currentPointerY - dragStartPointerY
+                        val nextGap = computeToolbarInsertGap(currentPointerY, latestItems.size, itemTops, itemHeights)
+                        if (nextGap != targetGap) {
+                            targetGap = nextGap
+                            if (nextGap != from && nextGap != from + 1) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val from = draggedIndex
+                        val gap = targetGap
+                        draggedIndex = null
+                        dragOffsetY = 0f
+                        targetGap = null
+                        if (from != null && gap != null && latestItems.isNotEmpty()) {
+                            val to = (if (gap > from) gap - 1 else gap).coerceIn(0, latestItems.lastIndex)
+                            if (to != from) {
+                                latestOnMove(from, to)
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        draggedIndex = null
+                        dragOffsetY = 0f
+                        targetGap = null
+                    }
+                )
+            }
+    ) {
+        items.forEachIndexed { index, action ->
+            if (index == ToolbarOrderHelper.TOP_ROW_SLOTS) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "ここから2段目（展開時）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f))
+                }
+            }
+
+            ToolbarInsertionIndicatorSlot(visible = activeInsertGap == index)
+
+            val isDragged = draggedIndex == index
+            val isRow1 = index < ToolbarOrderHelper.TOP_ROW_SLOTS
+            val slotTag = if (isRow1) "1段目 #${index + 1}" else "2段目 #${index - ToolbarOrderHelper.TOP_ROW_SLOTS + 1}"
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDragged) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = if (isDragged) 2.dp else 1.dp,
+                    color = if (isDragged) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                tonalElevation = if (isDragged) 6.dp else 1.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(if (isDragged) 4f else 0f)
+                    .onGloballyPositioned { coords ->
+                        itemTops[index] = coords.positionInParent().y
+                        itemHeights[index] = coords.size.height.toFloat()
+                    }
+                    .graphicsLayer {
+                        translationY = if (isDragged) dragOffsetY else 0f
+                        scaleX = if (isDragged) 1.02f else 1f
+                        scaleY = if (isDragged) 1.02f else 1f
+                        shadowElevation = if (isDragged) 14f else 0f
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "長押しして並び替え",
+                        tint = if (isDragged) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        painter = painterResource(action.iconRes),
+                        contentDescription = action.label,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = action.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Surface(
+                            color = if (isRow1) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Text(
+                                text = slotTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    IconButton(onClick = { onHide(action) }) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = "非表示にする",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        ToolbarInsertionIndicatorSlot(visible = activeInsertGap == items.size)
+    }
+}
+
+@Composable
+private fun ToolbarInsertionIndicatorSlot(visible: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (visible) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
+    }
+}
+
+private fun computeToolbarInsertGap(
+    pointerY: Float,
+    itemCount: Int,
+    itemTops: Map<Int, Float>,
+    itemHeights: Map<Int, Float>
+): Int {
+    var gap = 0
+    for (i in 0 until itemCount) {
+        val top = itemTops[i] ?: continue
+        val h = itemHeights[i] ?: continue
+        val midY = top + h * 0.5f
+        if (pointerY >= midY) {
+            gap = i + 1
+        }
+    }
+    return gap.coerceIn(0, itemCount)
+}

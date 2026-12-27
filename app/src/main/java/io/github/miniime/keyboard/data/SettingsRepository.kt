@@ -1,0 +1,127 @@
+package io.github.miniime.keyboard.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val Context.imeDataStore: DataStore<Preferences> by preferencesDataStore(name = "mini_ime_settings")
+
+class SettingsRepository(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = false
+    }
+
+    private val settingsKey = stringPreferencesKey("ime_settings_json")
+    private val initialLoaded = CompletableDeferred<ImeSettings>()
+
+    val settingsFlow: StateFlow<ImeSettings> = context.imeDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
+            val raw = prefs[settingsKey]
+            val parsed = if (raw.isNullOrBlank()) {
+                ImeSettings()
+            } else {
+                try {
+                    json.decodeFromString<ImeSettings>(raw)
+                } catch (_: Throwable) {
+                    ImeSettings()
+                }
+            }
+            sanitize(parsed)
+        }
+        .onEach { loaded ->
+            if (!initialLoaded.isCompleted) {
+                initialLoaded.complete(loaded)
+            }
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = ImeSettings()
+        )
+
+    fun current(): ImeSettings = settingsFlow.value
+
+    fun isLoaded(): Boolean = initialLoaded.isCompleted
+
+    /**
+     * Suspends until the first real emission from DataStore completes so startup pruning,
+     * backup export, and clipboard capture never act on hardcoded defaults.
+     */
+    suspend fun awaitLoaded(): ImeSettings = initialLoaded.await()
+
+    suspend fun update(transform: (ImeSettings) -> ImeSettings) {
+        context.imeDataStore.edit { prefs ->
+            val current = prefs[settingsKey]?.let {
+                try {
+                    sanitize(json.decodeFromString<ImeSettings>(it))
+                } catch (_: Throwable) {
+                    ImeSettings()
+                }
+            } ?: ImeSettings()
+            val updated = sanitize(transform(current))
+            prefs[settingsKey] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun replaceAll(settings: ImeSettings) {
+        val safe = sanitize(settings)
+        context.imeDataStore.edit { prefs ->
+            prefs[settingsKey] = json.encodeToString(safe)
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        replaceAll(ImeSettings())
+    }
+
+    companion object {
+        fun sanitize(s: ImeSettings): ImeSettings = s.copy(
+            flickSensitivityDp = s.flickSensitivityDp.coerceIn(8f, 40f),
+            flickIndicatorThicknessDp = s.flickIndicatorThicknessDp.coerceIn(1.5f, 12f),
+            flickIndicatorLengthRatio = s.flickIndicatorLengthRatio.coerceIn(0.2f, 0.95f),
+            aiDebounceMs = s.aiDebounceMs.coerceIn(0, 1000),
+            liveMirrorSettleDelayMs = s.liveMirrorSettleDelayMs.coerceIn(0, 600),
+            aiThreads = s.aiThreads.coerceIn(1, 8),
+            aiContextMaxChars = s.aiContextMaxChars.coerceIn(0, 120),
+            learningMaxReadingChars = s.learningMaxReadingChars.coerceIn(4, 20),
+            oneHandedWidthRatio = s.oneHandedWidthRatio.coerceIn(0.65f, 0.95f),
+            hapticStrengthMs = s.hapticStrengthMs.coerceIn(1, 60),
+            trackpadSensitivityDp = s.trackpadSensitivityDp.coerceIn(6f, 36f),
+            clipboardMaxItems = s.clipboardMaxItems.coerceIn(5, 500),
+            clipboardRetentionHours = if (s.clipboardRetentionHours <= 0) -1 else s.clipboardRetentionHours.coerceIn(1, 8760),
+            clipboardMaxCharsPerItem = s.clipboardMaxCharsPerItem.coerceIn(50, 20000),
+            clipboardPreviewLines = s.clipboardPreviewLines.coerceIn(1, 6),
+            frostedGlassBlurRadius = s.frostedGlassBlurRadius.coerceIn(0, 100),
+            backgroundOpacity = s.backgroundOpacity.coerceIn(0.15f, 1.0f),
+            keyboardHeightScale = s.keyboardHeightScale.coerceIn(0.75f, 1.35f),
+            horizontalMarginDp = s.horizontalMarginDp.coerceIn(0f, 24f),
+            bottomMarginDp = s.bottomMarginDp.coerceIn(0f, 32f),
+            panelCornerRadiusDp = s.panelCornerRadiusDp.coerceIn(0f, 32f),
+            keyCornerRadiusDp = s.keyCornerRadiusDp.coerceIn(0f, 24f),
+            keyFontScale = s.keyFontScale.coerceIn(0.75f, 1.45f),
+            backgroundImageDimAlpha = s.backgroundImageDimAlpha.coerceIn(0f, 0.9f)
+        )
+    }
+}
