@@ -1431,9 +1431,13 @@ class AuditFixesVerificationTest {
     }
 
     @Test
-    fun englishUserDictionaryAndBottomRowAtSlashKeysAndLongPressPrefillWorkCleanly() {
-        // 1. EN_QWERTY Row 3 places '@' right of ',' and '/' left of '.', summing cleanly to 10.0
-        val enGrid = KeyboardLayouts.build(
+    fun englishUserDictionaryAndBottomRowCustomKeysAndLongPressPrefillWorkCleanly() {
+        // 1. Default EN_QWERTY Row 3 uses `, Space . ! ?` order summing cleanly to 10.0
+        val defaultSettings = ImeSettings()
+        assertEquals("!", defaultSettings.enBottomCustomKey1)
+        assertEquals("?", defaultSettings.enBottomCustomKey2)
+
+        val enDefaultGrid = KeyboardLayouts.build(
             mode = KeyboardInputMode.EN_QWERTY,
             shiftState = ShiftState.OFF,
             symbolsPage = 0,
@@ -1441,19 +1445,33 @@ class AuditFixesVerificationTest {
             spaceLabel = "English",
             showLongPressEditBadges = false
         )
-        val row3 = enGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
-        val labels = row3.map { it.label }
-        assertEquals(listOf("あa", "123", ",", "@", "English", "/", ".", "↵"), labels)
-        val totalWeight = row3.sumOf { it.weight.toDouble() }
-        assertEquals(10.0, totalWeight, 0.001)
-        val commaIdx = labels.indexOf(",")
-        val atIdx = labels.indexOf("@")
-        val slashIdx = labels.indexOf("/")
-        val dotIdx = labels.indexOf(".")
-        assertEquals(commaIdx + 1, atIdx)
-        assertEquals(dotIdx - 1, slashIdx)
-        assertEquals("@", (row3[atIdx].action as KeyAction.CharKey).primary)
-        assertEquals("/", (row3[slashIdx].action as KeyAction.CharKey).primary)
+        val row3Default = enDefaultGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
+        assertEquals(listOf("あa", "123", ",", "English", ".", "!", "?", "↵"), row3Default.map { it.label })
+        assertEquals(10.0, row3Default.sumOf { it.weight.toDouble() }, 0.001)
+        assertEquals("!", (row3Default[5].action as KeyAction.CharKey).primary)
+        assertEquals("?", (row3Default[6].action as KeyAction.CharKey).primary)
+
+        // Customizing EN_QWERTY bottom keys (e.g. swapping to '@' and '/') preserves `, Space . [k1] [k2]` order
+        val enCustomGrid = KeyboardLayouts.build(
+            mode = KeyboardInputMode.EN_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "English",
+            showLongPressEditBadges = false,
+            enBottomCustomKey1 = "@",
+            enBottomCustomKey2 = "/"
+        )
+        val row3Custom = enCustomGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
+        assertEquals(listOf("あa", "123", ",", "English", ".", "@", "/", "↵"), row3Custom.map { it.label })
+        assertEquals(10.0, row3Custom.sumOf { it.weight.toDouble() }, 0.001)
+        assertEquals("@", (row3Custom[5].action as KeyAction.CharKey).primary)
+        assertEquals("/", (row3Custom[6].action as KeyAction.CharKey).primary)
+
+        // Sanitizer strips control/whitespace, caps length safely, and falls back when empty
+        assertEquals("!", SettingsRepository.sanitizeEnBottomKey("   \n\t ", "!"))
+        assertEquals("@", SettingsRepository.sanitizeEnBottomKey(" @ ", "!"))
+        assertEquals("()", SettingsRepository.sanitizeEnBottomKey("()abc", "?"))
 
         // 2. English mode User Dictionary lookup: case-insensitive exact & forward match, preserves word casing,
         //    blocks 1-char hijacks, and recognizes symbol/digit shortcut readings via hasMatchingReading.
@@ -1665,5 +1683,110 @@ class AuditFixesVerificationTest {
         } finally {
             tmpFile.delete()
         }
+    }
+
+    @Test
+    fun userDictionaryLiveConversionOptionDefaultsOffAndRespectsExactMatchWhenOn() {
+        // 1. Default setting MUST be OFF
+        assertFalse(ImeSettings().liveConversionUserDictionaryEnabled)
+
+        val userDict = listOf(
+            UserDictWord("めあど", "taro@example.com", "短縮よみ"),
+            UserDictWord("じゅうしょ", "東京都渋谷区神南1-2-3", "短縮よみ"),
+            UserDictWord("く", "クリスマス", "名詞")
+        )
+
+        // Exact match lookup works for registered readings
+        assertEquals("taro@example.com", io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("めあど", userDict))
+        assertEquals("東京都渋谷区神南1-2-3", io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("じゅうしょ", userDict))
+        assertEquals(null, io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("めあ", userDict))
+
+        val candidatesWithUserAndAi = listOf(
+            CandidateItem(-30000, "目アド", reading = "めあど", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+            CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+        )
+
+        // 2. When option is OFF (default): live conversion picks AI (or non-user-dict native Mozc), NEVER user dictionary
+        val offWithAi = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = candidatesWithUserAndAi,
+            preferAi = true,
+            preferredUserDictValue = null,
+            allowUserDictionaryInNativeFallback = false,
+            strictAiOnly = true
+        )
+        assertEquals("目アド", offWithAi?.value)
+
+        val offMozcOnly = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = listOf(
+                CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+                CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+            ),
+            preferAi = false,
+            preferredUserDictValue = null,
+            allowUserDictionaryInNativeFallback = false,
+            strictAiOnly = false
+        )
+        assertEquals("メアド", offMozcOnly?.value)
+
+        val fallbackOff = MiniImeService.selectMirrorEnterFallbackCandidate(
+            preedit = "めあど",
+            candidates = listOf(
+                CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+                CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+            ),
+            allowUserDictionary = false
+        )
+        assertEquals("メアド", fallbackOff?.value)
+
+        // 3. When option is ON: exact 2+ char registered reading overrides AI & 2-tier strictAiOnly (including long abbreviations)
+        val onEmail = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = candidatesWithUserAndAi,
+            preferAi = true,
+            preferredUserDictValue = "taro@example.com",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = true
+        )
+        assertNotNull(onEmail)
+        assertEquals("taro@example.com", onEmail!!.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_USER_DICT, onEmail.annotation)
+        assertTrue(onEmail.isFromUserDictionary)
+
+        val onLongAddress = LiveConversionHelper.selectLiveCandidate(
+            preedit = "じゅうしょ",
+            candidates = listOf(CandidateItem(-30000, "住所", reading = "じゅうしょ", annotation = "AI", isSynthetic = true)),
+            preferAi = true,
+            preferredUserDictValue = "東京都渋谷区神南1-2-3",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = true
+        )
+        assertEquals("東京都渋谷区神南1-2-3", onLongAddress?.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_USER_DICT, onLongAddress?.annotation)
+
+        // Editor mirroring accepts ANNOTATION_LIVE_USER_DICT just like AI / LEARNED
+        assertEquals(
+            "taro@example.com",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "めあど",
+                liveCandidate = onEmail,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+
+        // 4. 1-char registered reading ("く" -> "クリスマス") must NOT fire premature 1-char live conversion
+        val onOneChar = LiveConversionHelper.selectLiveCandidate(
+            preedit = "く",
+            candidates = listOf(CandidateItem(0, "クリスマス", reading = "く", isFromUserDictionary = true)),
+            preferAi = true,
+            preferredUserDictValue = "クリスマス",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = false
+        )
+        assertEquals(null, onOneChar)
     }
 }

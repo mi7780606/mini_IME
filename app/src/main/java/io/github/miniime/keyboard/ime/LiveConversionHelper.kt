@@ -19,6 +19,7 @@ object LiveConversionHelper {
 
     const val ANNOTATION_LIVE_BRIDGE = "LIVE_BRIDGE"
     const val ANNOTATION_LIVE_LEARNED = "LIVE_LEARNED"
+    const val ANNOTATION_LIVE_USER_DICT = "LIVE_USER_DICT"
 
     fun selectLiveCandidate(
         preedit: String,
@@ -27,9 +28,32 @@ object LiveConversionHelper {
         previousPreedit: String = "",
         previousValue: String? = null,
         preferredCorrectionValue: String? = null,
+        preferredUserDictValue: String? = null,
+        allowUserDictionaryInNativeFallback: Boolean = false,
         strictAiOnly: Boolean = false
     ): CandidateItem? {
         if (preedit.isEmpty()) return null
+
+        // -1. Optional User Dictionary exact-reading override (opt-in; default OFF):
+        //     Allows abbreviations/phrases of any output length since the user explicitly registered
+        //     this exact reading (>= 2 chars to prevent 1-char mid-word misfires).
+        if (!preferredUserDictValue.isNullOrBlank() && preedit.length >= 2) {
+            val matchedUserCand = candidates.firstOrNull { cand ->
+                cand.value == preferredUserDictValue &&
+                    (cand.reading.isEmpty() || cand.reading == preedit)
+            }
+            return matchedUserCand?.copy(
+                annotation = ANNOTATION_LIVE_USER_DICT,
+                isFromUserDictionary = true
+            ) ?: CandidateItem(
+                id = -33500,
+                value = preferredUserDictValue,
+                reading = preedit,
+                annotation = ANNOTATION_LIVE_USER_DICT,
+                isFromUserDictionary = true,
+                isSynthetic = true
+            )
+        }
 
         // 0. Cautious personal learning override (works in both single-row and two-tier modes):
         //    Strictly exact-reading matches >= 2 chars; allows explicitly learned Hiragana ONLY for
@@ -79,6 +103,7 @@ object LiveConversionHelper {
         // 2. Native Mozc exact-reading conversion (never forward completion or partial suggestion)
         val exactNative = candidates.filter { cand ->
             !cand.isSynthetic &&
+                (allowUserDictionaryInNativeFallback || !cand.isFromUserDictionary) &&
                 cand.value.isNotBlank() &&
                 (cand.reading.isEmpty() || cand.reading == preedit) &&
                 (!looksLikeForwardPrediction(preedit, cand.value) || isExactDateOrTimeAnnotation(cand.annotation))

@@ -246,6 +246,8 @@ private fun MiniImeSettingsRoot(
         composable("dictionary") {
             UserDictionaryScreen(
                 app = app,
+                settings = settings,
+                onUpdate = updateSettings,
                 prefillReading = prefillDictReading,
                 prefillWord = prefillDictWord,
                 closeOnQuickSave = closeOnDictSave,

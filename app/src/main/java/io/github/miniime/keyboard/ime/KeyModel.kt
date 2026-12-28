@@ -105,7 +105,9 @@ object KeyboardLayouts {
         useCustomSpacebarLabel: Boolean = false,
         isComposing: Boolean = false,
         isJapaneseActiveForReturn: Boolean = true,
-        enTopRowUpFlickNumber: Boolean = true
+        enTopRowUpFlickNumber: Boolean = true,
+        enBottomCustomKey1: String = "!",
+        enBottomCustomKey2: String = "?"
     ): LayoutGrid {
         val enterIcon = resolveEnterIcon(enterLabel)
         val built = when (mode) {
@@ -124,7 +126,9 @@ object KeyboardLayouts {
                 enterIcon = enterIcon,
                 spaceLabel = if (isComposing) "変換" else spaceLabel,
                 showLongPressEditBadges = showLongPressEditBadges,
-                topRowUpFlickDigit = enTopRowUpFlickNumber
+                topRowUpFlickDigit = enTopRowUpFlickNumber,
+                enBottomCustomKey1 = enBottomCustomKey1,
+                enBottomCustomKey2 = enBottomCustomKey2
             )
             KeyboardInputMode.EN_QWERTY -> buildQwerty(
                 isJapaneseRomaji = false,
@@ -133,7 +137,9 @@ object KeyboardLayouts {
                 enterIcon = enterIcon,
                 spaceLabel = spaceLabel,
                 showLongPressEditBadges = showLongPressEditBadges,
-                topRowUpFlickDigit = enTopRowUpFlickNumber
+                topRowUpFlickDigit = enTopRowUpFlickNumber,
+                enBottomCustomKey1 = enBottomCustomKey1,
+                enBottomCustomKey2 = enBottomCustomKey2
             )
             KeyboardInputMode.NUMPAD -> buildNumpad(enterLabel, enterIcon, isJapaneseActiveForReturn)
             KeyboardInputMode.SYMBOLS -> buildSymbols(symbolsPage, enterLabel, enterIcon, isJapaneseActiveForReturn)
@@ -226,7 +232,9 @@ object KeyboardLayouts {
         @DrawableRes enterIcon: Int?,
         spaceLabel: String,
         showLongPressEditBadges: Boolean,
-        topRowUpFlickDigit: Boolean
+        topRowUpFlickDigit: Boolean,
+        enBottomCustomKey1: String = "!",
+        enBottomCustomKey2: String = "?"
     ): LayoutGrid {
         val isUpper = shiftState != ShiftState.OFF
         val editShortcuts = mapOf(
@@ -402,7 +410,9 @@ object KeyboardLayouts {
                 iconRes = enterIcon
             )
         } else {
-            // Row 3 (EN_QWERTY): あa | 123 | , | @ | Space | / | . | Enter (total weight = 10.0)
+            // Row 3 (EN_QWERTY): あa | 123 | , | Space | . | [custom1 (!)] | [custom2 (?)] | Enter (total weight = 10.0)
+            val customKey1 = enBottomCustomKey1.trim().ifEmpty { "!" }
+            val customKey2 = enBottomCustomKey2.trim().ifEmpty { "?" }
             keys += KeySpec(
                 label = "あa",
                 action = KeyAction.LanguageSwitchKey,
@@ -432,26 +442,26 @@ object KeyboardLayouts {
                 totalRowWeight = 10f
             )
             keys += KeySpec(
-                label = "@",
-                action = KeyAction.CharKey("@", "@"),
-                weight = 0.85f,
-                style = KeyStyle.SPECIAL,
+                label = spaceLabel,
+                action = KeyAction.SpaceKey,
+                weight = 2.95f,
+                style = KeyStyle.SPACEBAR,
                 row = 3,
                 colStartWeight = 2.95f,
                 totalRowWeight = 10f
             )
             keys += KeySpec(
-                label = spaceLabel,
-                action = KeyAction.SpaceKey,
-                weight = 2.9f,
-                style = KeyStyle.SPACEBAR,
+                label = periodChar,
+                action = KeyAction.CharKey(periodChar, periodChar),
+                weight = 0.8f,
+                style = KeyStyle.SPECIAL,
                 row = 3,
-                colStartWeight = 3.8f,
+                colStartWeight = 5.9f,
                 totalRowWeight = 10f
             )
             keys += KeySpec(
-                label = "/",
-                action = KeyAction.CharKey("/", "/"),
+                label = customKey1,
+                action = KeyAction.CharKey(customKey1, customKey1),
                 weight = 0.8f,
                 style = KeyStyle.SPECIAL,
                 row = 3,
@@ -459,8 +469,8 @@ object KeyboardLayouts {
                 totalRowWeight = 10f
             )
             keys += KeySpec(
-                label = periodChar,
-                action = KeyAction.CharKey(periodChar, periodChar),
+                label = customKey2,
+                action = KeyAction.CharKey(customKey2, customKey2),
                 weight = 0.8f,
                 style = KeyStyle.SPECIAL,
                 row = 3,

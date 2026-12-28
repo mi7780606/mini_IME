@@ -1369,6 +1369,8 @@ fun SnippetsManagerScreen(
 @Composable
 fun UserDictionaryScreen(
     app: MiniImeApplication,
+    settings: ImeSettings,
+    onUpdate: ((ImeSettings) -> ImeSettings) -> Unit,
     prefillReading: String = "",
     prefillWord: String = "",
     closeOnQuickSave: Boolean = false,
@@ -1528,6 +1530,22 @@ fun UserDictionaryScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(8.dp))
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    SwitchSettingRow(
+                        title = "ユーザー辞書をライブ変換に反映",
+                        subtitle = if (settings.liveConversionEnabled) {
+                            "登録した読み（2文字以上）と完全一致したとき、ライブ変換にも優先反映します"
+                        } else {
+                            "※「AI・ライブ変換」でライブ変換をオンにすると利用できます"
+                        },
+                        checked = settings.liveConversionUserDictionaryEnabled,
+                        enabled = settings.liveConversionEnabled,
+                        onCheckedChange = { v ->
+                            onUpdate { it.copy(liveConversionUserDictionaryEnabled = v) }
+                        }
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = searchQuery,

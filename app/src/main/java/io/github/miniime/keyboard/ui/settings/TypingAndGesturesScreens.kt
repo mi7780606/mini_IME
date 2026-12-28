@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -64,9 +65,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.SearchEnginePreset
+import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
 import io.github.miniime.keyboard.data.TouchCalibrationStore
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
@@ -219,6 +222,20 @@ fun TypingSettingsScreen(
             }
 
             item { HorizontalDivider(); SectionHeader("英語入力") }
+            item {
+                EnBottomCustomKeysCard(
+                    key1 = settings.enBottomCustomKey1,
+                    key2 = settings.enBottomCustomKey2,
+                    onUpdateKeys = { next1, next2 ->
+                        onUpdate {
+                            it.copy(
+                                enBottomCustomKey1 = next1,
+                                enBottomCustomKey2 = next2
+                            )
+                        }
+                    }
+                )
+            }
             item {
                 SwitchSettingRow(
                     title = "最上段（Q〜P）の上フリックで数字を入力",
@@ -1067,4 +1084,192 @@ private fun computeToolbarInsertGap(
         }
     }
     return gap.coerceIn(0, itemCount)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EnBottomCustomKeysCard(
+    key1: String,
+    key2: String,
+    onUpdateKeys: (String, String) -> Unit
+) {
+    var customInput1 by remember(key1) { mutableStateOf(key1) }
+    var customInput2 by remember(key2) { mutableStateOf(key2) }
+
+    val presets = remember {
+        listOf(
+            Triple("!", "?", "!  ?（標準）"),
+            Triple("@", "/", "@  /"),
+            Triple("-", "_", "-  _"),
+            Triple("'", "\"", "'  \""),
+            Triple(":", "/", ":  /")
+        )
+    }
+    val singleKeyChoices = remember {
+        listOf("!", "?", "@", "/", "-", "_", "'", "\"", ":", ";", "#", "&")
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "英字下段のカスタムキー（. の右の2キー）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Live mini-preview of EN QWERTY Row 3: あa | 123 | , | Space | . | [key1] | [key2] | ↵
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val previewSlots = listOf(
+                    Triple("あa", 1.2f, false),
+                    Triple("123", 1.0f, false),
+                    Triple(",", 0.75f, false),
+                    Triple("English", 2.95f, false),
+                    Triple(".", 0.8f, false),
+                    Triple(key1, 0.8f, true),
+                    Triple(key2, 0.8f, true),
+                    Triple("↵", 1.7f, false)
+                )
+                previewSlots.forEach { (label, w, highlighted) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(w)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                if (highlighted) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = if (highlighted) 13.sp else 10.sp,
+                            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
+                            color = if (highlighted) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 1-tap preset pairs + swap button
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                presets.forEach { (p1, p2, label) ->
+                    FilterChip(
+                        selected = key1 == p1 && key2 == p2,
+                        onClick = { onUpdateKeys(p1, p2) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            OutlinedButton(onClick = { onUpdateKeys(key2, key1) }) {
+                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("2つのキーを左右入れ替え（$key1 ⇄ $key2）")
+            }
+
+            ExpandableSettingsSection(
+                title = "左・右キーを個別に設定",
+                subtitle = "左（. の右）: $key1 ／ 右（Enter の左）: $key2"
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "左キー（. の右）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        singleKeyChoices.forEach { ch ->
+                            FilterChip(
+                                selected = key1 == ch,
+                                onClick = { onUpdateKeys(ch, key2) },
+                                label = { Text(ch) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customInput1,
+                        onValueChange = { raw ->
+                            customInput1 = raw
+                            val sanitized = SettingsRepository.sanitizeEnBottomKey(raw, "")
+                            if (sanitized.isNotEmpty()) {
+                                onUpdateKeys(sanitized, key2)
+                            }
+                        },
+                        label = { Text("左キーに任意の記号を入力") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    Text(
+                        text = "右キー（Enter の左）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        singleKeyChoices.forEach { ch ->
+                            FilterChip(
+                                selected = key2 == ch,
+                                onClick = { onUpdateKeys(key1, ch) },
+                                label = { Text(ch) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customInput2,
+                        onValueChange = { raw ->
+                            customInput2 = raw
+                            val sanitized = SettingsRepository.sanitizeEnBottomKey(raw, "")
+                            if (sanitized.isNotEmpty()) {
+                                onUpdateKeys(key1, sanitized)
+                            }
+                        },
+                        label = { Text("右キーに任意の記号を入力") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
 }
