@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.miniime.keyboard"
         minSdk = 34
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
