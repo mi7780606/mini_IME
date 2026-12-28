@@ -1684,4 +1684,109 @@ class AuditFixesVerificationTest {
             tmpFile.delete()
         }
     }
+
+    @Test
+    fun userDictionaryLiveConversionOptionDefaultsOffAndRespectsExactMatchWhenOn() {
+        // 1. Default setting MUST be OFF
+        assertFalse(ImeSettings().liveConversionUserDictionaryEnabled)
+
+        val userDict = listOf(
+            UserDictWord("めあど", "taro@example.com", "短縮よみ"),
+            UserDictWord("じゅうしょ", "東京都渋谷区神南1-2-3", "短縮よみ"),
+            UserDictWord("く", "クリスマス", "名詞")
+        )
+
+        // Exact match lookup works for registered readings
+        assertEquals("taro@example.com", io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("めあど", userDict))
+        assertEquals("東京都渋谷区神南1-2-3", io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("じゅうしょ", userDict))
+        assertEquals(null, io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findExactMatch("めあ", userDict))
+
+        val candidatesWithUserAndAi = listOf(
+            CandidateItem(-30000, "目アド", reading = "めあど", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+            CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+        )
+
+        // 2. When option is OFF (default): live conversion picks AI (or non-user-dict native Mozc), NEVER user dictionary
+        val offWithAi = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = candidatesWithUserAndAi,
+            preferAi = true,
+            preferredUserDictValue = null,
+            allowUserDictionaryInNativeFallback = false,
+            strictAiOnly = true
+        )
+        assertEquals("目アド", offWithAi?.value)
+
+        val offMozcOnly = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = listOf(
+                CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+                CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+            ),
+            preferAi = false,
+            preferredUserDictValue = null,
+            allowUserDictionaryInNativeFallback = false,
+            strictAiOnly = false
+        )
+        assertEquals("メアド", offMozcOnly?.value)
+
+        val fallbackOff = MiniImeService.selectMirrorEnterFallbackCandidate(
+            preedit = "めあど",
+            candidates = listOf(
+                CandidateItem(0, "taro@example.com", reading = "めあど", isFromUserDictionary = true, isSynthetic = false),
+                CandidateItem(1, "メアド", reading = "めあど", isFromUserDictionary = false, isSynthetic = false)
+            ),
+            allowUserDictionary = false
+        )
+        assertEquals("メアド", fallbackOff?.value)
+
+        // 3. When option is ON: exact 2+ char registered reading overrides AI & 2-tier strictAiOnly (including long abbreviations)
+        val onEmail = LiveConversionHelper.selectLiveCandidate(
+            preedit = "めあど",
+            candidates = candidatesWithUserAndAi,
+            preferAi = true,
+            preferredUserDictValue = "taro@example.com",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = true
+        )
+        assertNotNull(onEmail)
+        assertEquals("taro@example.com", onEmail!!.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_USER_DICT, onEmail.annotation)
+        assertTrue(onEmail.isFromUserDictionary)
+
+        val onLongAddress = LiveConversionHelper.selectLiveCandidate(
+            preedit = "じゅうしょ",
+            candidates = listOf(CandidateItem(-30000, "住所", reading = "じゅうしょ", annotation = "AI", isSynthetic = true)),
+            preferAi = true,
+            preferredUserDictValue = "東京都渋谷区神南1-2-3",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = true
+        )
+        assertEquals("東京都渋谷区神南1-2-3", onLongAddress?.value)
+        assertEquals(LiveConversionHelper.ANNOTATION_LIVE_USER_DICT, onLongAddress?.annotation)
+
+        // Editor mirroring accepts ANNOTATION_LIVE_USER_DICT just like AI / LEARNED
+        assertEquals(
+            "taro@example.com",
+            MiniImeService.resolveEditorComposingDisplayText(
+                preedit = "めあど",
+                liveCandidate = onEmail,
+                applyLiveToEditor = true,
+                aiEnabled = true,
+                cursorAtEnd = true
+            )
+        )
+
+        // 4. 1-char registered reading ("く" -> "クリスマス") must NOT fire premature 1-char live conversion
+        val onOneChar = LiveConversionHelper.selectLiveCandidate(
+            preedit = "く",
+            candidates = listOf(CandidateItem(0, "クリスマス", reading = "く", isFromUserDictionary = true)),
+            preferAi = true,
+            preferredUserDictValue = "クリスマス",
+            allowUserDictionaryInNativeFallback = true,
+            strictAiOnly = false
+        )
+        assertEquals(null, onOneChar)
+    }
 }

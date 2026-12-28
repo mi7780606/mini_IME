@@ -113,6 +113,7 @@ data class ImeSettings(
     val liveConversionEnabled: Boolean = true,
     val liveConversionMirrorToEditor: Boolean = true,
     val liveConversionLearningEnabled: Boolean = true,
+    val liveConversionUserDictionaryEnabled: Boolean = false,
     val liveMirrorSettleDelayMs: Int = 280,
     val learningEnabled: Boolean = true,
     val correctionLearningEnabled: Boolean = true,

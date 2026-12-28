@@ -65,10 +65,21 @@ object UserDictionaryCandidateHelper {
         preedit: String,
         userDictEntries: List<UserDictWord>
     ): Boolean {
-        if (userDictEntries.isEmpty()) return false
+        return findExactMatch(preedit, userDictEntries) != null
+    }
+
+    /**
+     * Returns the top registered word whose normalized reading matches [preedit] exactly, or null.
+     * Uses the pre-indexed cached map (O(1) per keystroke, zero scan).
+     */
+    fun findExactMatch(
+        preedit: String,
+        userDictEntries: List<UserDictWord>
+    ): String? {
+        if (userDictEntries.isEmpty()) return null
         val lookupKey = io.github.miniime.keyboard.data.TsvDictionaryCodec.normalizeReading(preedit)
-        if (lookupKey.isEmpty()) return false
-        return indexFor(userDictEntries).wordsByExactReading.containsKey(lookupKey)
+        if (lookupKey.isEmpty()) return null
+        return indexFor(userDictEntries).wordsByExactReading[lookupKey]?.firstOrNull()
     }
 
     /**

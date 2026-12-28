@@ -244,7 +244,8 @@ class MiniImeService : InputMethodService() {
                 if (updated == settings) return@collectLatest
                 val liveChanged = settings.liveConversionEnabled != updated.liveConversionEnabled ||
                     settings.liveConversionMirrorToEditor != updated.liveConversionMirrorToEditor ||
-                    settings.liveConversionLearningEnabled != updated.liveConversionLearningEnabled
+                    settings.liveConversionLearningEnabled != updated.liveConversionLearningEnabled ||
+                    settings.liveConversionUserDictionaryEnabled != updated.liveConversionUserDictionaryEnabled
                 val privacyChanged = settings.privateModeEnabled != updated.privateModeEnabled
                 settings = updated
                 app.clipboardMonitor.suppressCaptureForPasswordField = isEffectivelyPrivate()
@@ -1183,7 +1184,7 @@ class MiniImeService : InputMethodService() {
         val liveOverriddenByLearning = isLiveConversionActive() &&
             composing &&
             convertCyclePos < 0 &&
-            liveConvertedCandidate?.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED &&
+            isLiveOverrideAnnotation(liveConvertedCandidate?.annotation) &&
             (dedicatedAiCand == null || dedicatedAiCand.value != liveConvertedCandidate?.value)
         val (stripCandidates, stripFocusedIndex) = resolveRow1CandidatesForDisplay()
         stripView.update(
@@ -1445,7 +1446,7 @@ class MiniImeService : InputMethodService() {
                 val liveOverriddenByLearning = isLiveConversionActive() &&
                     currentPreedit.isNotEmpty() &&
                     convertCyclePos < 0 &&
-                    liveConvertedCandidate?.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED &&
+                    isLiveOverrideAnnotation(liveConvertedCandidate?.annotation) &&
                     (panelAiCand == null || panelAiCand.value != liveConvertedCandidate?.value)
                 val aiColor = if (!isConvertCycling() && !liveOverriddenByLearning && settings.aiHighlightColorEnabled) {
                     if (settings.aiHighlightColorArgb != 0L) settings.aiHighlightColorArgb.toInt() else theme.accentKeyBg
@@ -1893,6 +1894,19 @@ class MiniImeService : InputMethodService() {
         }
     }
 
+    private fun isLiveOverrideAnnotation(annotation: String?): Boolean {
+        return annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED ||
+            annotation == LiveConversionHelper.ANNOTATION_LIVE_USER_DICT
+    }
+
+    private fun resolvePreferredLiveUserDict(reading: String): String? {
+        if (!settings.liveConversionUserDictionaryEnabled || reading.length < 2) return null
+        return UserDictionaryCandidateHelper.findExactMatch(
+            preedit = reading,
+            userDictEntries = app.engineManager.userDictionarySnapshot()
+        )
+    }
+
     private fun resolvePreferredLiveLearned(reading: String): String? {
         if (isEffectivelyPrivate() || !settings.learningEnabled || !settings.liveConversionLearningEnabled) return null
         return app.engineManager.learningEngine.getPreferredLiveConversion(
@@ -1929,7 +1943,8 @@ class MiniImeService : InputMethodService() {
         isEmoji: Boolean,
         aiSuggestedBeforeCommit: String? = lastAiCandidateForPreedit,
         allowCorrection: Boolean = true,
-        allowExplicitHiraganaCorrection: Boolean = false
+        allowExplicitHiraganaCorrection: Boolean = false,
+        isFromUserDictionary: Boolean = false
     ) {
         flushPendingTouchCalibrations()
         val cleanVal = value.trim()
@@ -1950,7 +1965,7 @@ class MiniImeService : InputMethodService() {
         } else {
             rawCleanReading
         }
-        if (cleanReading.isNotEmpty()) {
+        if (cleanReading.isNotEmpty() && !isFromUserDictionary) {
             val wasCorrection = allowCorrection &&
                 settings.correctionLearningEnabled &&
                 LearningEngine.isValidCorrectionTarget(
@@ -2090,6 +2105,8 @@ class MiniImeService : InputMethodService() {
                 previousPreedit = lastLivePreedit,
                 previousValue = lastLiveValue,
                 preferredCorrectionValue = resolvePreferredLiveLearned(currentPreedit),
+                preferredUserDictValue = resolvePreferredLiveUserDict(currentPreedit),
+                allowUserDictionaryInNativeFallback = settings.liveConversionUserDictionaryEnabled,
                 strictAiOnly = strictTwoTierAi
             )
         } else {
@@ -2156,7 +2173,7 @@ class MiniImeService : InputMethodService() {
             liveCand.annotation != LiveConversionHelper.ANNOTATION_LIVE_BRIDGE &&
             (!settings.aiConversionEnabled ||
                 liveCand.annotation == "AI" ||
-                liveCand.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED) &&
+                isLiveOverrideAnnotation(liveCand.annotation)) &&
             editorDisplay != currentPreedit
         ) {
             lastMirroredEditorText = editorDisplay
@@ -2265,7 +2282,8 @@ class MiniImeService : InputMethodService() {
         if (!allowMidCursor && lastPreeditCursor != targetPreedit.length) return null
         if (!app.zenzaiAiEngine.isReady()) return null
 
-        val hasLearnedPref = resolvePreferredLiveLearned(targetPreedit) != null
+        val hasLearnedPref = resolvePreferredLiveUserDict(targetPreedit) != null ||
+            resolvePreferredLiveLearned(targetPreedit) != null
         val aiInputReading = resolveAiInputReading(
             rawPreedit = targetPreedit,
             candidates = currentCandidates,
@@ -2387,11 +2405,16 @@ class MiniImeService : InputMethodService() {
         }
         lastAiCandidateForPreedit = aiValue
         val strictTwoTierAi = shouldShowDedicatedAiRow()
-        val preferredLearned = resolvePreferredLiveLearned(reading)
+        val preferredUserDict = resolvePreferredLiveUserDict(reading)
+        val preferredLearned = if (preferredUserDict == null) resolvePreferredLiveLearned(reading) else null
         val hasLearnedOverride = preferredLearned != null &&
             (preferredLearned != reading || reading.length <= LearningEngine.SHORT_STANDALONE_MAX_CHARS) &&
             !LiveConversionHelper.looksLikeForwardPrediction(reading, preferredLearned)
-        lastAiDisplayText = if (hasLearnedOverride) preferredLearned!! else keptAiItem.value
+        lastAiDisplayText = when {
+            preferredUserDict != null -> preferredUserDict
+            hasLearnedOverride -> preferredLearned!!
+            else -> keptAiItem.value
+        }
         lastAiDisplayPreedit = reading
 
         if (isLiveConversionActive() &&
@@ -2399,7 +2422,25 @@ class MiniImeService : InputMethodService() {
             convertCyclePos < 0 &&
             (allowMidCursor || lastPreeditCursor == currentPreedit.length)
         ) {
-            if (hasLearnedOverride) {
+            if (preferredUserDict != null) {
+                val matched = reranked.firstOrNull {
+                    it.value == preferredUserDict && (it.reading.isEmpty() || it.reading == reading)
+                }
+                val userDictCand = matched?.copy(
+                    annotation = LiveConversionHelper.ANNOTATION_LIVE_USER_DICT,
+                    isFromUserDictionary = true
+                ) ?: CandidateItem(
+                    id = -33500,
+                    value = preferredUserDict,
+                    reading = reading,
+                    annotation = LiveConversionHelper.ANNOTATION_LIVE_USER_DICT,
+                    isFromUserDictionary = true,
+                    isSynthetic = true
+                )
+                liveConvertedCandidate = userDictCand
+                lastLivePreedit = reading
+                lastLiveValue = userDictCand.value
+            } else if (hasLearnedOverride) {
                 val learnedVal = preferredLearned!!
                 val matched = reranked.firstOrNull {
                     it.value == learnedVal && (it.reading.isEmpty() || it.reading == reading)
@@ -2576,7 +2617,9 @@ class MiniImeService : InputMethodService() {
                     isEmoji = false,
                     aiSuggestedBeforeCommit = aiSuggested,
                     allowCorrection = !isForwardPrediction && !isPartialSelection,
-                    allowExplicitHiraganaCorrection = !isForwardPrediction && !isPartialSelection
+                    allowExplicitHiraganaCorrection = !isForwardPrediction && !isPartialSelection,
+                    isFromUserDictionary = candidate.isFromUserDictionary ||
+                        candidate.annotation == LiveConversionHelper.ANNOTATION_LIVE_USER_DICT
                 )
             }
             if (isPartialSelection) {
@@ -2612,7 +2655,8 @@ class MiniImeService : InputMethodService() {
                 isEmoji = candidate.annotation.contains("絵文字"),
                 aiSuggestedBeforeCommit = aiSuggested,
                 allowCorrection = !isForwardPrediction && !isPartialSelection,
-                allowExplicitHiraganaCorrection = !isForwardPrediction && !isPartialSelection
+                allowExplicitHiraganaCorrection = !isForwardPrediction && !isPartialSelection,
+                isFromUserDictionary = candidate.isFromUserDictionary
             )
             val shouldRecoverRemainder = shouldRecoverTrailingRemainder(
                 hasExplicitCursorSplit = hasExplicitCursorSplit,
@@ -2931,6 +2975,8 @@ class MiniImeService : InputMethodService() {
                 previousPreedit = lastLivePreedit,
                 previousValue = lastLiveValue,
                 preferredCorrectionValue = resolvePreferredLiveLearned(currentPreedit),
+                preferredUserDictValue = resolvePreferredLiveUserDict(currentPreedit),
+                allowUserDictionaryInNativeFallback = settings.liveConversionUserDictionaryEnabled,
                 strictAiOnly = strictTwoTierAi
             )
         } else {
@@ -2971,7 +3017,7 @@ class MiniImeService : InputMethodService() {
         liveConvertedCandidate = liveCand
         val deferredLearnedMirrorValue = if (isLiveMirrorModeActive() &&
             liveCand != null &&
-            liveCand.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED &&
+            isLiveOverrideAnnotation(liveCand.annotation) &&
             liveCand.value != currentPreedit
         ) {
             liveCand.value
@@ -3007,7 +3053,7 @@ class MiniImeService : InputMethodService() {
                 mirrorActive &&
                 preservedTrailingMirror.reading == currentPreedit
             ) {
-                if (!isDeferredLearnedMirror && liveConvertedCandidate?.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED) {
+                if (!isDeferredLearnedMirror && isLiveOverrideAnnotation(liveConvertedCandidate?.annotation)) {
                     liveConvertedCandidate!!.value
                 } else {
                     preservedTrailingMirror.displayText
@@ -3159,6 +3205,8 @@ class MiniImeService : InputMethodService() {
         if (!split.prefixNeedsConversion || split.prefixReading.length < 2) {
             return split.prefixDisplayText
         }
+        val userDict = resolvePreferredLiveUserDict(split.prefixReading)
+        if (!userDict.isNullOrBlank()) return userDict
         val learned = resolvePreferredLiveLearned(split.prefixReading)
         if (!learned.isNullOrBlank()) return learned
         val mozcExact = currentCandidates.firstOrNull { cand ->
@@ -3225,6 +3273,11 @@ class MiniImeService : InputMethodService() {
             finalizePartialMirrorCommit(split, split.prefixDisplayText, prefixAiSuggested = null)
             return true
         }
+        val userDictPrefix = resolvePreferredLiveUserDict(split.prefixReading)
+        if (!userDictPrefix.isNullOrBlank()) {
+            finalizePartialMirrorCommit(split, userDictPrefix, prefixAiSuggested = null)
+            return true
+        }
         val learnedPrefix = resolvePreferredLiveLearned(split.prefixReading)
         if (!learnedPrefix.isNullOrBlank()) {
             finalizePartialMirrorCommit(split, learnedPrefix, prefixAiSuggested = null)
@@ -3289,9 +3342,9 @@ class MiniImeService : InputMethodService() {
         ) {
             return false
         }
-        // If AI or personal live-learning already produced the active live candidate, commit immediately (0ms)
+        // If AI, user dictionary, or personal live-learning already produced the active live candidate, commit immediately (0ms)
         val liveAnn = liveConvertedCandidate?.annotation
-        if (liveAnn == "AI" || liveAnn == LiveConversionHelper.ANNOTATION_LIVE_LEARNED) return false
+        if (liveAnn == "AI" || isLiveOverrideAnnotation(liveAnn)) return false
         // If AI already evaluated this exact preedit (empty/suppressed), skip redundant 600ms re-inference
         if (lastAiEvaluatedPreedit == currentPreedit) return false
         return true
@@ -3305,7 +3358,11 @@ class MiniImeService : InputMethodService() {
         ) {
             val live = liveConvertedCandidate
             if (live == null || live.annotation == LiveConversionHelper.ANNOTATION_LIVE_BRIDGE) {
-                val fallback = selectMirrorEnterFallbackCandidate(currentPreedit, currentCandidates)
+                val fallback = selectMirrorEnterFallbackCandidate(
+                    preedit = currentPreedit,
+                    candidates = currentCandidates,
+                    allowUserDictionary = settings.liveConversionUserDictionaryEnabled
+                )
                 if (fallback != null) {
                     liveConvertedCandidate = fallback
                 }
@@ -3367,7 +3424,9 @@ class MiniImeService : InputMethodService() {
                     wasSynthetic = false,
                     isEmoji = live.annotation.contains("絵文字"),
                     aiSuggestedBeforeCommit = aiSuggested,
-                    allowCorrection = false
+                    allowCorrection = false,
+                    isFromUserDictionary = live.isFromUserDictionary ||
+                        live.annotation == LiveConversionHelper.ANNOTATION_LIVE_USER_DICT
                 )
                 if (res.committedText.isNullOrEmpty()) {
                     commitTextOutput(live.value)
@@ -3388,7 +3447,9 @@ class MiniImeService : InputMethodService() {
                     wasSynthetic = true,
                     isEmoji = live.annotation == "emoji",
                     aiSuggestedBeforeCommit = aiSuggested,
-                    allowCorrection = false
+                    allowCorrection = false,
+                    isFromUserDictionary = live.isFromUserDictionary ||
+                        live.annotation == LiveConversionHelper.ANNOTATION_LIVE_USER_DICT
                 )
                 commitTextOutput(live.value)
                 resetEngineComposing()
@@ -4283,13 +4344,15 @@ class MiniImeService : InputMethodService() {
          */
         fun selectMirrorEnterFallbackCandidate(
             preedit: String,
-            candidates: List<CandidateItem>
+            candidates: List<CandidateItem>,
+            allowUserDictionary: Boolean = false
         ): CandidateItem? {
             if (preedit.length < 2 || candidates.isEmpty()) return null
             val liveFallback = LiveConversionHelper.selectLiveCandidate(
                 preedit = preedit,
                 candidates = candidates,
                 preferAi = true,
+                allowUserDictionaryInNativeFallback = allowUserDictionary,
                 strictAiOnly = false
             )
             if (liveFallback != null &&
@@ -4300,6 +4363,7 @@ class MiniImeService : InputMethodService() {
             }
             return candidates.firstOrNull { cand ->
                 !cand.isSynthetic &&
+                    (allowUserDictionary || !cand.isFromUserDictionary) &&
                     cand.value.isNotBlank() &&
                     cand.value != preedit &&
                     (cand.reading.isEmpty() || cand.reading == preedit) &&
@@ -4329,7 +4393,8 @@ class MiniImeService : InputMethodService() {
             ) {
                 if (!aiEnabled ||
                     liveCandidate.annotation == "AI" ||
-                    liveCandidate.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED
+                    liveCandidate.annotation == LiveConversionHelper.ANNOTATION_LIVE_LEARNED ||
+                    liveCandidate.annotation == LiveConversionHelper.ANNOTATION_LIVE_USER_DICT
                 ) {
                     return liveCandidate.value
                 }
