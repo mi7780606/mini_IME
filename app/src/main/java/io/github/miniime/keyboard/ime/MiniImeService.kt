@@ -1055,7 +1055,9 @@ class MiniImeService : InputMethodService() {
             useCustomSpacebarLabel = settings.spacebarCustomEnabled,
             isComposing = isComposing,
             isJapaneseActiveForReturn = (lastLanguageMode != KeyboardInputMode.EN_QWERTY),
-            enTopRowUpFlickNumber = settings.enTopRowUpFlickNumber
+            enTopRowUpFlickNumber = settings.enTopRowUpFlickNumber,
+            enBottomCustomKey1 = settings.enBottomCustomKey1,
+            enBottomCustomKey2 = settings.enBottomCustomKey2
         )
     }
 

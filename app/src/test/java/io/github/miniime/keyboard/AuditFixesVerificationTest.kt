@@ -1431,9 +1431,13 @@ class AuditFixesVerificationTest {
     }
 
     @Test
-    fun englishUserDictionaryAndBottomRowAtSlashKeysAndLongPressPrefillWorkCleanly() {
-        // 1. EN_QWERTY Row 3 places '@' right of ',' and '/' left of '.', summing cleanly to 10.0
-        val enGrid = KeyboardLayouts.build(
+    fun englishUserDictionaryAndBottomRowCustomKeysAndLongPressPrefillWorkCleanly() {
+        // 1. Default EN_QWERTY Row 3 uses `, Space . ! ?` order summing cleanly to 10.0
+        val defaultSettings = ImeSettings()
+        assertEquals("!", defaultSettings.enBottomCustomKey1)
+        assertEquals("?", defaultSettings.enBottomCustomKey2)
+
+        val enDefaultGrid = KeyboardLayouts.build(
             mode = KeyboardInputMode.EN_QWERTY,
             shiftState = ShiftState.OFF,
             symbolsPage = 0,
@@ -1441,19 +1445,33 @@ class AuditFixesVerificationTest {
             spaceLabel = "English",
             showLongPressEditBadges = false
         )
-        val row3 = enGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
-        val labels = row3.map { it.label }
-        assertEquals(listOf("あa", "123", ",", "@", "English", "/", ".", "↵"), labels)
-        val totalWeight = row3.sumOf { it.weight.toDouble() }
-        assertEquals(10.0, totalWeight, 0.001)
-        val commaIdx = labels.indexOf(",")
-        val atIdx = labels.indexOf("@")
-        val slashIdx = labels.indexOf("/")
-        val dotIdx = labels.indexOf(".")
-        assertEquals(commaIdx + 1, atIdx)
-        assertEquals(dotIdx - 1, slashIdx)
-        assertEquals("@", (row3[atIdx].action as KeyAction.CharKey).primary)
-        assertEquals("/", (row3[slashIdx].action as KeyAction.CharKey).primary)
+        val row3Default = enDefaultGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
+        assertEquals(listOf("あa", "123", ",", "English", ".", "!", "?", "↵"), row3Default.map { it.label })
+        assertEquals(10.0, row3Default.sumOf { it.weight.toDouble() }, 0.001)
+        assertEquals("!", (row3Default[5].action as KeyAction.CharKey).primary)
+        assertEquals("?", (row3Default[6].action as KeyAction.CharKey).primary)
+
+        // Customizing EN_QWERTY bottom keys (e.g. swapping to '@' and '/') preserves `, Space . [k1] [k2]` order
+        val enCustomGrid = KeyboardLayouts.build(
+            mode = KeyboardInputMode.EN_QWERTY,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = "English",
+            showLongPressEditBadges = false,
+            enBottomCustomKey1 = "@",
+            enBottomCustomKey2 = "/"
+        )
+        val row3Custom = enCustomGrid.keys.filter { it.row == 3 }.sortedBy { it.colStartWeight }
+        assertEquals(listOf("あa", "123", ",", "English", ".", "@", "/", "↵"), row3Custom.map { it.label })
+        assertEquals(10.0, row3Custom.sumOf { it.weight.toDouble() }, 0.001)
+        assertEquals("@", (row3Custom[5].action as KeyAction.CharKey).primary)
+        assertEquals("/", (row3Custom[6].action as KeyAction.CharKey).primary)
+
+        // Sanitizer strips control/whitespace, caps length safely, and falls back when empty
+        assertEquals("!", SettingsRepository.sanitizeEnBottomKey("   \n\t ", "!"))
+        assertEquals("@", SettingsRepository.sanitizeEnBottomKey(" @ ", "!"))
+        assertEquals("()", SettingsRepository.sanitizeEnBottomKey("()abc", "?"))
 
         // 2. English mode User Dictionary lookup: case-insensitive exact & forward match, preserves word casing,
         //    blocks 1-char hijacks, and recognizes symbol/digit shortcut readings via hasMatchingReading.

@@ -141,6 +141,8 @@ data class ImeSettings(
     val showKeyPressHighlight: Boolean = true,
     val showCharKeyPopup: Boolean = true,
     val enTopRowUpFlickNumber: Boolean = true,
+    val enBottomCustomKey1: String = "!",
+    val enBottomCustomKey2: String = "?",
     val englishAutoCorrect: Boolean = true,
     val englishAutoCapitalize: Boolean = true,
     val englishAutoSpaceAfterWord: Boolean = false,

@@ -97,6 +97,22 @@ class SettingsRepository(private val context: Context) {
     }
 
     companion object {
+        fun sanitizeEnBottomKey(raw: String, fallback: String): String {
+            val cleaned = raw.filter { !it.isISOControl() && !it.isWhitespace() }
+            if (cleaned.isEmpty()) return fallback
+            // Preserve surrogate pairs cleanly while capping to 2 visible code points
+            val sb = StringBuilder(2)
+            var idx = 0
+            var count = 0
+            while (idx < cleaned.length && count < 2) {
+                val cp = cleaned.codePointAt(idx)
+                sb.appendCodePoint(cp)
+                idx += Character.charCount(cp)
+                count++
+            }
+            return sb.toString().ifEmpty { fallback }
+        }
+
         fun sanitize(s: ImeSettings): ImeSettings = s.copy(
             flickSensitivityDp = s.flickSensitivityDp.coerceIn(8f, 40f),
             flickIndicatorThicknessDp = s.flickIndicatorThicknessDp.coerceIn(1.5f, 12f),
@@ -106,6 +122,8 @@ class SettingsRepository(private val context: Context) {
             aiThreads = s.aiThreads.coerceIn(1, 8),
             aiContextMaxChars = s.aiContextMaxChars.coerceIn(0, 120),
             learningMaxReadingChars = s.learningMaxReadingChars.coerceIn(4, 20),
+            enBottomCustomKey1 = sanitizeEnBottomKey(s.enBottomCustomKey1, "!"),
+            enBottomCustomKey2 = sanitizeEnBottomKey(s.enBottomCustomKey2, "?"),
             oneHandedWidthRatio = s.oneHandedWidthRatio.coerceIn(0.65f, 0.95f),
             hapticStrengthMs = s.hapticStrengthMs.coerceIn(1, 60),
             trackpadSensitivityDp = s.trackpadSensitivityDp.coerceIn(6f, 36f),
