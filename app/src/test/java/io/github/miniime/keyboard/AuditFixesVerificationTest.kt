@@ -33,6 +33,7 @@ import io.github.miniime.keyboard.ime.ShiftState
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
+import io.github.miniime.keyboard.ime.view.CandidateAndToolbarStripView
 import io.github.miniime.keyboard.ime.view.ToolbarDropMode
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
 import io.github.miniime.keyboard.theme.ThemeRepository
@@ -1984,5 +1985,53 @@ class AuditFixesVerificationTest {
         val emojiBoundary = "a".repeat(63) + "\uD83D\uDE00"
         val truncatedEmoji = io.github.miniime.keyboard.ui.settings.SettingsActivity.sanitizeIntentPrefill(emojiBoundary, 64)
         assertEquals(63, truncatedEmoji.length)
+    }
+
+    @Test
+    fun dedicatedAiRowNeverDoubleFocusesWhenConvertCycleSelectsHiraganaOrLowerRow() {
+        // Mirror ON (2nd row shows Hiragana): selecting Hiragana (index 0) via 変換 must NEVER focus 2nd row
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = true,
+                lowerRowHandlesFocus = true,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = true,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        // Mirror OFF (2nd row shows AI text): when 変換 cycling focuses Row 1 (even if text matches AI), never focus 2nd row
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = true,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        // Idle (no focus index) -> false
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = -1
+            )
+        )
+        // Only when an upper-only AI entry is explicitly focused without a Row 1 match
+        assertTrue(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
     }
 }
