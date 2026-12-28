@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -75,7 +77,39 @@ import androidx.navigation.compose.rememberNavController
 import io.github.miniime.keyboard.MiniImeApplication
 import io.github.miniime.keyboard.R
 import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.engine.ZenzaiStatus
 import kotlinx.coroutines.launch
+
+enum class AiRecommendationBannerState {
+    HIDDEN,
+    SETUP_MODEL,
+    ENABLE_TOGGLE
+}
+
+fun resolveAiRecommendationState(
+    settingsLoaded: Boolean,
+    settings: ImeSettings,
+    zenzaiStatus: ZenzaiStatus
+): AiRecommendationBannerState {
+    if (!settingsLoaded) return AiRecommendationBannerState.HIDDEN
+    if (zenzaiStatus.isLoadingModel) return AiRecommendationBannerState.HIDDEN
+    if (settings.aiConversionEnabled && zenzaiStatus.modelLoaded) {
+        return AiRecommendationBannerState.HIDDEN
+    }
+    val hasConfiguredModel = !settings.aiModelPath.isNullOrBlank()
+    // Avoid startup flicker while a configured model is queued to load on first open
+    if (settings.aiConversionEnabled && hasConfiguredModel && zenzaiStatus.lastError == null) {
+        return AiRecommendationBannerState.HIDDEN
+    }
+    return if (!settings.aiConversionEnabled &&
+        (hasConfiguredModel || zenzaiStatus.modelLoaded) &&
+        zenzaiStatus.lastError == null
+    ) {
+        AiRecommendationBannerState.ENABLE_TOGGLE
+    } else {
+        AiRecommendationBannerState.SETUP_MODEL
+    }
+}
 
 class SettingsActivity : ComponentActivity() {
 
@@ -188,6 +222,7 @@ private fun MiniImeSettingsRoot(
         composable("home") {
             SettingsHomeScreen(
                 app = app,
+                onEnableAi = { updateSettings { it.copy(aiConversionEnabled = true) } },
                 onNavigate = { navController.navigate(it) }
             )
         }
@@ -269,13 +304,28 @@ private fun MiniImeSettingsRoot(
 @Composable
 private fun SettingsHomeScreen(
     app: MiniImeApplication,
+    onEnableAi: () -> Unit,
     onNavigate: (String) -> Unit
 ) {
     val context = LocalContext.current
     val engineStatus by app.engineManager.statusFlow.collectAsState()
     val zenzaiStatus by app.zenzaiAiEngine.status.collectAsState()
     val settings by app.settingsRepository.settingsFlow.collectAsState()
+    var settingsLoaded by remember { mutableStateOf(app.settingsRepository.isLoaded()) }
     var testInputText by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        if (!settingsLoaded) {
+            app.settingsRepository.awaitLoaded()
+            settingsLoaded = true
+        }
+    }
+
+    val aiRecommendationState = resolveAiRecommendationState(
+        settingsLoaded = settingsLoaded,
+        settings = settings,
+        zenzaiStatus = zenzaiStatus
+    )
 
     Scaffold(
         topBar = {
@@ -322,6 +372,73 @@ private fun SettingsHomeScreen(
                 }
             }
 
+            if (aiRecommendationState != AiRecommendationBannerState.HIDDEN) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        ),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = when (aiRecommendationState) {
+                                        AiRecommendationBannerState.ENABLE_TOGGLE -> "AI 変換がオフになっています"
+                                        else -> "AI 変換の適用をおすすめします"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                            Text(
+                                text = when (aiRecommendationState) {
+                                    AiRecommendationBannerState.ENABLE_TOGGLE ->
+                                        "AI モデルは読み込み済みです。AI 変換をオンにすると、文脈に合わせた自然な変換や高精度なライブ変換が有効になります。"
+                                    else ->
+                                        "現在は通常変換（Mozc）のみで動作しています。完全オフラインの AI モデル（GGUF）を適用すると、文脈に沿った自然な変換や高精度なライブ変換が使えます。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                when (aiRecommendationState) {
+                                    AiRecommendationBannerState.ENABLE_TOGGLE -> {
+                                        Button(onClick = onEnableAi) {
+                                            Text("AI 変換をオンにする")
+                                        }
+                                        OutlinedButton(onClick = { onNavigate("ai") }) {
+                                            Text("設定を開く")
+                                        }
+                                    }
+                                    else -> {
+                                        Button(onClick = { onNavigate("ai") }) {
+                                            Text("AI モデルを設定する")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -344,10 +461,12 @@ private fun SettingsHomeScreen(
                         )
                         Text(
                             text = when {
+                                zenzaiStatus.isLoadingModel ->
+                                    "AI 変換: モデル読込中..."
                                 zenzaiStatus.modelLoaded && settings.aiConversionEnabled ->
                                     "AI 変換: 稼働中（${zenzaiStatus.modelDisplayName ?: "GGUF"}）"
-                                zenzaiStatus.modelLoaded ->
-                                    "AI 変換: オフ（モデル読込済み）"
+                                zenzaiStatus.modelLoaded || !settings.aiModelPath.isNullOrBlank() ->
+                                    "AI 変換: オフ（モデル設定済み）"
                                 else ->
                                     "AI 変換: 未設定（AI・ライブ変換からモデルを選択）"
                             },
