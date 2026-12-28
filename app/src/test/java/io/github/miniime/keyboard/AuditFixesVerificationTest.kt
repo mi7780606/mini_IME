@@ -19,6 +19,7 @@ import io.github.miniime.keyboard.engine.KeyboardInputMode
 import io.github.miniime.keyboard.engine.LearningEngine
 import io.github.miniime.keyboard.engine.UserDictWord
 import io.github.miniime.keyboard.engine.ZenzaiPromptFormatter
+import io.github.miniime.keyboard.engine.ZenzaiStatus
 import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
 import io.github.miniime.keyboard.ime.ConversionCycler
 import io.github.miniime.keyboard.ime.InputConnectionController
@@ -35,6 +36,8 @@ import io.github.miniime.keyboard.ime.TouchSample
 import io.github.miniime.keyboard.ime.view.ToolbarDropMode
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
 import io.github.miniime.keyboard.theme.ThemeRepository
+import io.github.miniime.keyboard.ui.settings.AiRecommendationBannerState
+import io.github.miniime.keyboard.ui.settings.resolveAiRecommendationState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1788,5 +1791,57 @@ class AuditFixesVerificationTest {
             strictAiOnly = false
         )
         assertEquals(null, onOneChar)
+    }
+
+    @Test
+    fun homeAiRecommendationBannerStateCoversAllLifecycleStatesCleanly() {
+        val defaultSettings = ImeSettings()
+        val emptyStatus = ZenzaiStatus()
+
+        // 1. Before DataStore finishes initial load -> HIDDEN (prevents startup flash)
+        assertEquals(
+            AiRecommendationBannerState.HIDDEN,
+            resolveAiRecommendationState(settingsLoaded = false, settings = defaultSettings, zenzaiStatus = emptyStatus)
+        )
+
+        // 2. Fresh install (no AI model configured) -> SETUP_MODEL recommendation
+        assertEquals(
+            AiRecommendationBannerState.SETUP_MODEL,
+            resolveAiRecommendationState(settingsLoaded = true, settings = defaultSettings, zenzaiStatus = emptyStatus)
+        )
+
+        // 3. Model configured & enabled, actively loading or queued -> HIDDEN
+        val enabledSettings = defaultSettings.copy(aiConversionEnabled = true, aiModelPath = "/data/user/0/model.gguf")
+        assertEquals(
+            AiRecommendationBannerState.HIDDEN,
+            resolveAiRecommendationState(settingsLoaded = true, settings = enabledSettings, zenzaiStatus = emptyStatus)
+        )
+        assertEquals(
+            AiRecommendationBannerState.HIDDEN,
+            resolveAiRecommendationState(settingsLoaded = true, settings = enabledSettings, zenzaiStatus = ZenzaiStatus(isLoadingModel = true))
+        )
+
+        // 4. Model loaded & enabled -> HIDDEN
+        assertEquals(
+            AiRecommendationBannerState.HIDDEN,
+            resolveAiRecommendationState(settingsLoaded = true, settings = enabledSettings, zenzaiStatus = ZenzaiStatus(modelLoaded = true))
+        )
+
+        // 5. Model configured but switch turned OFF -> ENABLE_TOGGLE recommendation
+        val disabledWithModel = defaultSettings.copy(aiConversionEnabled = false, aiModelPath = "/data/user/0/model.gguf")
+        assertEquals(
+            AiRecommendationBannerState.ENABLE_TOGGLE,
+            resolveAiRecommendationState(settingsLoaded = true, settings = disabledWithModel, zenzaiStatus = emptyStatus)
+        )
+
+        // 6. Configured model failed to load (missing file / error) -> SETUP_MODEL recommendation
+        assertEquals(
+            AiRecommendationBannerState.SETUP_MODEL,
+            resolveAiRecommendationState(
+                settingsLoaded = true,
+                settings = enabledSettings,
+                zenzaiStatus = ZenzaiStatus(modelLoaded = false, lastError = "モデルファイルが見つかりません")
+            )
+        )
     }
 }
