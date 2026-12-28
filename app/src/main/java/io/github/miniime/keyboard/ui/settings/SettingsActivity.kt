@@ -118,10 +118,21 @@ class SettingsActivity : ComponentActivity() {
         const val EXTRA_PREFILL_DICT_READING = "prefill_dict_reading"
         const val EXTRA_PREFILL_DICT_WORD = "prefill_dict_word"
         const val EXTRA_CLOSE_ON_DICT_SAVE = "close_on_dict_save"
+        internal const val MAX_PREFILL_READING_CHARS = 64
+        internal const val MAX_PREFILL_WORD_CHARS = 128
         private val VALID_ROUTES = setOf(
             "home", "typing", "ai", "learning", "gestures",
             "toolbar", "theme", "snippets", "dictionary", "backup"
         )
+
+        internal fun sanitizeIntentPrefill(raw: String?, maxLength: Int): String {
+            if (raw.isNullOrEmpty() || maxLength <= 0) return ""
+            val cleaned = raw.filter { !it.isISOControl() }.trim()
+            if (cleaned.length <= maxLength) return cleaned
+            var end = maxLength
+            if (end > 0 && Character.isHighSurrogate(cleaned[end - 1])) end--
+            return cleaned.substring(0, end)
+        }
     }
 
     private var requestedRoute by mutableStateOf("home")
@@ -132,8 +143,8 @@ class SettingsActivity : ComponentActivity() {
     private var dictPrefillNonce by mutableIntStateOf(0)
 
     private fun applyDictionaryPrefillFromIntent(src: Intent?) {
-        val word = src?.getStringExtra(EXTRA_PREFILL_DICT_WORD)?.trim().orEmpty()
-        val reading = src?.getStringExtra(EXTRA_PREFILL_DICT_READING)?.trim().orEmpty()
+        val word = sanitizeIntentPrefill(src?.getStringExtra(EXTRA_PREFILL_DICT_WORD), MAX_PREFILL_WORD_CHARS)
+        val reading = sanitizeIntentPrefill(src?.getStringExtra(EXTRA_PREFILL_DICT_READING), MAX_PREFILL_READING_CHARS)
         val closeOnSave = src?.getBooleanExtra(EXTRA_CLOSE_ON_DICT_SAVE, false) ?: false
         if (word.isNotEmpty() || reading.isNotEmpty()) {
             prefillDictReading = reading

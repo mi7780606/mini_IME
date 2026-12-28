@@ -175,15 +175,23 @@ class ThemeRepository(private val context: Context) {
         }
     }
 
-    fun deleteBackgroundImage(path: String?) {
-        if (path.isNullOrBlank()) return
-        try {
+    fun resolveSafeBackgroundFile(path: String?): File? {
+        if (path.isNullOrBlank()) return null
+        return try {
             val dirCanonical = backgroundsDir().canonicalPath
-            val file = File(path)
-            if (file.exists() && file.canonicalPath.startsWith(dirCanonical + File.separator)) {
-                file.delete()
-            }
+            val prefix = if (dirCanonical.endsWith(File.separator)) dirCanonical else dirCanonical + File.separator
+            val file = File(path).canonicalFile
+            if (file.isFile && file.path.startsWith(prefix)) file else null
         } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun isSafeBackgroundPath(path: String?): Boolean = resolveSafeBackgroundFile(path) != null
+
+    fun deleteBackgroundImage(path: String?) {
+        resolveSafeBackgroundFile(path)?.let { file ->
+            runCatching { file.delete() }
         }
     }
 

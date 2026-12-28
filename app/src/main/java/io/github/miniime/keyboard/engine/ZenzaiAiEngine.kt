@@ -3,6 +3,7 @@ package io.github.miniime.keyboard.engine
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
 import android.util.Log
 import io.github.miniime.keyboard.data.RecommendedAiModelCatalog
 import io.github.miniime.keyboard.data.ZenzaiPromptFormat
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -33,7 +35,8 @@ data class GgufImportResult(
     val filePath: String,
     val displayName: String,
     val sizeBytes: Long,
-    val detectedFormat: ZenzaiPromptFormat
+    val detectedFormat: ZenzaiPromptFormat,
+    val sha256Hex: String = ""
 )
 
 /**
@@ -51,7 +54,39 @@ class ZenzaiAiEngine(context: Context) {
         private const val MODELS_DIR = "zenzai_models"
         private const val DEFAULT_CONTEXT_SIZE = 512
         private const val MIN_FREE_RAM_MB = 180L
+        internal const val MAX_MODEL_IMPORT_BYTES = 512L * 1024 * 1024 // 512 MB cap
+        private const val MIN_FREE_STORAGE_MARGIN_BYTES = 64L * 1024 * 1024 // Keep at least 64 MB free
+        internal const val MAX_PREEDIT_CHARS = 128
+        internal const val MAX_PROMPT_BYTES = 16 * 1024
         private val GGUF_MAGIC = byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte())
+
+        internal fun isPathWithinDirectory(rootDir: File, candidatePath: String?): Boolean {
+            if (candidatePath.isNullOrBlank()) return false
+            return try {
+                val rootCanonical = rootDir.canonicalPath
+                val prefix = if (rootCanonical.endsWith(File.separator)) {
+                    rootCanonical
+                } else {
+                    rootCanonical + File.separator
+                }
+                val candidateCanonical = File(candidatePath).canonicalPath
+                candidateCanonical.startsWith(prefix)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        internal fun sanitizeImportedFileName(rawDisplayName: String): String {
+            val cleaned = rawDisplayName
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+                .take(128)
+            return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+                "zenzai_model.gguf"
+            } else {
+                cleaned
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -64,8 +99,25 @@ class ZenzaiAiEngine(context: Context) {
     private val workerDispatcher = workerExecutor.asCoroutineDispatcher()
     private val generationCounter = AtomicLong(0L)
 
+    @Volatile
     private var loadedThreads: Int = -1
+    @Volatile
     private var loadedPath: String? = null
+
+    private fun modelsDir(): File = File(appContext.filesDir, MODELS_DIR).apply { mkdirs() }
+
+    internal fun resolveSafeModelFile(modelPath: String?): File? {
+        val dir = modelsDir()
+        if (!isPathWithinDirectory(dir, modelPath)) return null
+        return try {
+            val file = File(modelPath!!).canonicalFile
+            if (file.isFile) file else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun isSafeModelPath(modelPath: String?): Boolean = resolveSafeModelFile(modelPath) != null
 
     private val _status = MutableStateFlow(ZenzaiStatus())
     val status: StateFlow<ZenzaiStatus> = _status.asStateFlow()
@@ -122,19 +174,26 @@ class ZenzaiAiEngine(context: Context) {
 
     /**
      * Imports a user-selected `.gguf` file via Android Storage Access Framework (SAF) into app storage.
-     * Verifies the 4-byte `GGUF` magic header so non-GGUF files fail cleanly with a clear Japanese message.
+     * Enforces 4-byte `GGUF` magic header, maximum file size (512 MB), minimum free-storage headroom,
+     * and streaming SHA-256 verification for curated catalog identification.
      */
     suspend fun importModelFromUri(uri: Uri, rawDisplayName: String): Result<GgufImportResult> {
         forceAbortInFlight()
         return withContext(workerDispatcher) {
-            val safeName = rawDisplayName
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "zenzai_model.gguf" }
-            val modelsDir = File(appContext.filesDir, MODELS_DIR).apply { mkdirs() }
+            val safeName = sanitizeImportedFileName(rawDisplayName)
+            val modelsDir = modelsDir()
             val tempFile = File(modelsDir, "importing_${System.currentTimeMillis()}.tmp")
             var movedToFinal = false
             try {
+                val availableBytes = runCatching { StatFs(modelsDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+                if (availableBytes < MIN_FREE_STORAGE_MARGIN_BYTES) {
+                    throw IllegalStateException("端末の空きストレージ容量が不足しています（64MB 以上の空きが必要です）")
+                }
+                val maxWritableBytes = (availableBytes - MIN_FREE_STORAGE_MARGIN_BYTES)
+                    .coerceAtMost(MAX_MODEL_IMPORT_BYTES)
+
                 var totalBytes = 0L
+                val sha256 = MessageDigest.getInstance("SHA-256")
                 val inputStream = appContext.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("選択されたファイルを開けませんでした")
 
@@ -152,19 +211,28 @@ class ZenzaiAiEngine(context: Context) {
                     }
                     FileOutputStream(tempFile).use { out ->
                         out.write(header, 0, 4)
+                        sha256.update(header, 0, 4)
                         totalBytes = 4L
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buf)
                             if (read <= 0) break
-                            out.write(buf, 0, read)
                             totalBytes += read
+                            if (totalBytes > MAX_MODEL_IMPORT_BYTES) {
+                                throw IllegalArgumentException("モデルファイルが大きすぎます（上限 512MB）")
+                            }
+                            if (totalBytes > maxWritableBytes) {
+                                throw IllegalStateException("端末の空きストレージ容量が不足しているためモデルを保存できません")
+                            }
+                            out.write(buf, 0, read)
+                            sha256.update(buf, 0, read)
                         }
                     }
                 }
 
                 currentCoroutineContext().ensureActive()
+                val sha256Hex = sha256.digest().joinToString("") { "%02x".format(it) }
 
                 // Unload existing model only after the new file has been fully copied
                 cancelInFlight()
@@ -174,6 +242,9 @@ class ZenzaiAiEngine(context: Context) {
                 }
 
                 val finalFile = File(modelsDir, safeName)
+                if (!isPathWithinDirectory(modelsDir, finalFile.path)) {
+                    throw SecurityException("不正なモデルファイル名です")
+                }
                 if (!tempFile.renameTo(finalFile)) {
                     tempFile.copyTo(finalFile, overwrite = true)
                     tempFile.delete()
@@ -183,15 +254,17 @@ class ZenzaiAiEngine(context: Context) {
                 val (resolvedDisplayName, resolvedFormat) =
                     RecommendedAiModelCatalog.resolveDisplayNameAndFormat(
                         rawDisplayName = rawDisplayName.ifBlank { safeName },
-                        sizeBytes = totalBytes
+                        sizeBytes = totalBytes,
+                        sha256Hex = sha256Hex
                     )
 
                 Result.success(
                     GgufImportResult(
-                        filePath = finalFile.absolutePath,
+                        filePath = finalFile.canonicalPath,
                         displayName = resolvedDisplayName,
                         sizeBytes = totalBytes,
-                        detectedFormat = resolvedFormat
+                        detectedFormat = resolvedFormat,
+                        sha256Hex = sha256Hex
                     )
                 )
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -226,19 +299,20 @@ class ZenzaiAiEngine(context: Context) {
             val libOk = probeNativeLibrary()
             if (!enabled || modelPath.isNullOrBlank()) {
                 unloadInternal()
+                val safeFile = resolveSafeModelFile(modelPath)
                 _status.value = _status.value.copy(
                     modelLoaded = false,
                     isLoadingModel = false,
                     loadedModelPath = null,
                     modelDisplayName = displayName,
-                    modelSizeBytes = modelPath?.let { File(it).takeIf(File::exists)?.length() } ?: 0L,
+                    modelSizeBytes = safeFile?.length() ?: 0L,
                     lastError = if (!libOk) ZenzaiJni.getLastError() else null
                 )
                 return@withContext false
             }
 
-            val file = File(modelPath)
-            if (!file.exists() || !file.isFile) {
+            val file = resolveSafeModelFile(modelPath)
+            if (file == null || file.length() > MAX_MODEL_IMPORT_BYTES) {
                 unloadInternal()
                 _status.value = _status.value.copy(
                     modelLoaded = false,
@@ -350,16 +424,17 @@ class ZenzaiAiEngine(context: Context) {
         maxContextChars: Int,
         generation: Long
     ): String? {
-        if (preedit.length < 2 || !isReady()) return null
+        if (preedit.length < 2 || preedit.length > MAX_PREEDIT_CHARS || !isReady()) return null
         if (generation >= 0L && generationCounter.get() != generation) return null
 
         val prompt = ZenzaiPromptFormatter.buildPrompt(
             preedit = preedit,
             leftContext = leftContext,
             format = format,
-            maxContextChars = maxContextChars
+            maxContextChars = maxContextChars.coerceIn(0, 120)
         )
         val promptBytes = prompt.toByteArray(Charsets.UTF_8)
+        if (promptBytes.size > MAX_PROMPT_BYTES) return null
         val maxTokens = (preedit.length * 2 + 16).coerceIn(24, 140)
 
         return withContext(workerDispatcher) {
@@ -391,11 +466,12 @@ class ZenzaiAiEngine(context: Context) {
         format: ZenzaiPromptFormat,
         maxContextChars: Int
     ): Pair<String?, String> = withContext(workerDispatcher) {
-        if (preedit.length < 2 || !isReady()) {
-            val diag = if (ZenzaiJni.isLibraryLoaded()) {
-                runCatching { ZenzaiJni.nativeGetLastDiag().orEmpty() }.getOrDefault("")
-            } else {
-                "lib_not_loaded"
+        if (preedit.length < 2 || preedit.length > MAX_PREEDIT_CHARS || !isReady()) {
+            val diag = when {
+                preedit.length > MAX_PREEDIT_CHARS -> "preedit_too_long"
+                ZenzaiJni.isLibraryLoaded() ->
+                    runCatching { ZenzaiJni.nativeGetLastDiag().orEmpty() }.getOrDefault("")
+                else -> "lib_not_loaded"
             }
             return@withContext null to diag
         }
@@ -403,9 +479,12 @@ class ZenzaiAiEngine(context: Context) {
             preedit = preedit,
             leftContext = leftContext,
             format = format,
-            maxContextChars = maxContextChars
+            maxContextChars = maxContextChars.coerceIn(0, 120)
         )
         val promptBytes = prompt.toByteArray(Charsets.UTF_8)
+        if (promptBytes.size > MAX_PROMPT_BYTES) {
+            return@withContext null to "prompt_too_large"
+        }
         val maxTokens = (preedit.length * 2 + 16).coerceIn(24, 140)
         val rawBytes = try {
             ZenzaiJni.nativeConvert(promptBytes, maxTokens, -1L)
@@ -426,10 +505,10 @@ class ZenzaiAiEngine(context: Context) {
         forceAbortInFlight()
         withContext(workerDispatcher) {
             unloadInternal()
-            if (!modelPath.isNullOrBlank()) {
-                runCatching { File(modelPath).delete() }
+            resolveSafeModelFile(modelPath)?.let { safeFile ->
+                runCatching { safeFile.delete() }
             }
-            File(appContext.filesDir, MODELS_DIR).listFiles()?.forEach { it.delete() }
+            modelsDir().listFiles()?.forEach { runCatching { it.delete() } }
             _status.value = _status.value.copy(
                 modelLoaded = false,
                 isLoadingModel = false,

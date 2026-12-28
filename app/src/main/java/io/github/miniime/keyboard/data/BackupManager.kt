@@ -5,7 +5,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -29,10 +28,42 @@ class BackupManager(
     private val onLearnedConversionsRestored: suspend (List<LearnedConversionEntity>) -> Unit = {},
     private val onSuppressedCandidatesRestored: suspend (List<SuppressedCandidateEntity>) -> Unit = {},
     private val touchCalibrationProvider: () -> TouchCalibrationProfile = { TouchCalibrationProfile() },
-    private val onTouchCalibrationRestored: (TouchCalibrationProfile) -> Unit = {}
+    private val onTouchCalibrationRestored: (TouchCalibrationProfile) -> Unit = {},
+    private val isSafeModelPath: (String) -> Boolean = { false },
+    private val isSafeBackgroundPath: (String) -> Boolean = { false }
 ) {
     companion object {
         private const val MAX_BACKUP_BYTES = 32 * 1024 * 1024 // 32 MB OOM guard
+
+        /**
+         * Merges imported backup settings with device-local state while enforcing H-1:
+         * NEVER trusts filesystem paths (`aiModelPath`, `backgroundImagePath`) from imported JSON.
+         */
+        internal fun resolveRestoredSettings(
+            imported: ImeSettings,
+            existingLocal: ImeSettings,
+            isSafeModelPath: (String) -> Boolean,
+            isSafeBackgroundPath: (String) -> Boolean
+        ): ImeSettings {
+            val effectiveAiPath = existingLocal.aiModelPath?.takeIf { isSafeModelPath(it) }
+            val effectiveAiName = if (effectiveAiPath != null) existingLocal.aiModelDisplayName else null
+            val effectiveBgPath = existingLocal.backgroundImagePath?.takeIf { isSafeBackgroundPath(it) }
+            val effectiveThemeMode = if (imported.themeMode == ThemeMode.CUSTOM && existingLocal.activeCustomThemeId == null) {
+                ThemeMode.MATERIAL_YOU
+            } else {
+                imported.themeMode
+            }
+            return SettingsRepository.sanitize(
+                imported.copy(
+                    aiModelPath = effectiveAiPath,
+                    aiModelDisplayName = effectiveAiName,
+                    aiConversionEnabled = imported.aiConversionEnabled && effectiveAiPath != null,
+                    backgroundImagePath = effectiveBgPath,
+                    activeCustomThemeId = if (effectiveThemeMode == ThemeMode.CUSTOM) existingLocal.activeCustomThemeId else null,
+                    themeMode = effectiveThemeMode
+                )
+            )
+        }
     }
 
     private val json = Json {
@@ -43,8 +74,13 @@ class BackupManager(
 
     suspend fun exportToStream(outputStream: OutputStream): MiniImeBackupPayload {
         val loadedSettings = settingsRepository.awaitLoaded()
+        // Never export device-internal filesystem paths in portable backup JSON
+        val portableSettings = loadedSettings.copy(
+            aiModelPath = null,
+            backgroundImagePath = null
+        )
         val payload = MiniImeBackupPayload(
-            settings = loadedSettings,
+            settings = portableSettings,
             snippets = database.snippetDao().getAll(),
             pinnedClipboard = database.clipboardDao().getPinned(),
             userDictionary = database.userDictionaryDao().getAll(),
@@ -62,31 +98,11 @@ class BackupManager(
         val payload = json.decodeFromString<MiniImeBackupPayload>(text)
         val existingLocal = settingsRepository.awaitLoaded()
 
-        // Preserve local device-only file references when imported paths do not exist on this device
-        val importedAiPath = payload.settings.aiModelPath?.takeIf { File(it).isFile }
-        val importedBgPath = payload.settings.backgroundImagePath?.takeIf { File(it).isFile }
-        val effectiveAiPath = importedAiPath ?: existingLocal.aiModelPath?.takeIf { File(it).isFile }
-        val effectiveAiName = if (importedAiPath != null) {
-            payload.settings.aiModelDisplayName
-        } else if (effectiveAiPath != null) {
-            existingLocal.aiModelDisplayName
-        } else {
-            null
-        }
-        val effectiveThemeMode = if (payload.settings.themeMode == ThemeMode.CUSTOM && existingLocal.activeCustomThemeId == null) {
-            ThemeMode.MATERIAL_YOU
-        } else {
-            payload.settings.themeMode
-        }
-        val sanitizedSettings = SettingsRepository.sanitize(
-            payload.settings.copy(
-                aiModelPath = effectiveAiPath,
-                aiModelDisplayName = effectiveAiName,
-                aiConversionEnabled = payload.settings.aiConversionEnabled && effectiveAiPath != null,
-                backgroundImagePath = importedBgPath ?: existingLocal.backgroundImagePath?.takeIf { File(it).isFile },
-                activeCustomThemeId = if (effectiveThemeMode == ThemeMode.CUSTOM) existingLocal.activeCustomThemeId else null,
-                themeMode = effectiveThemeMode
-            )
+        val sanitizedSettings = resolveRestoredSettings(
+            imported = payload.settings,
+            existingLocal = existingLocal,
+            isSafeModelPath = isSafeModelPath,
+            isSafeBackgroundPath = isSafeBackgroundPath
         )
 
         // Restore all Room tables atomically inside a single transaction (non-destructive merge)

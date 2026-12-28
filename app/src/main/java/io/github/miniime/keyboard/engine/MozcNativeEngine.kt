@@ -77,9 +77,6 @@ class MozcNativeEngine(
                         output.fd.sync()
                     }
                 }
-                if (destFile.exists()) {
-                    destFile.delete()
-                }
                 if (!tmpFile.renameTo(destFile)) {
                     tmpFile.copyTo(destFile, overwrite = true)
                     tmpFile.delete()
@@ -520,9 +517,6 @@ class MozcNativeEngine(
 
             synchronized(mozcLock) {
                 if (!initialized) return
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
                     tmpFile.delete()

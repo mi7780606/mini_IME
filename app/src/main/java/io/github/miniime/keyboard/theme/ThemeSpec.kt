@@ -155,10 +155,24 @@ object ThemeResolver {
 
         val base = resolveBasePalette(context, settings, customTheme)
 
+        val safeSettingsBgPath = settings.backgroundImagePath?.takeIf { candidate ->
+            try {
+                val bgDirCanonical = java.io.File(context.filesDir, "backgrounds").canonicalPath
+                val prefix = if (bgDirCanonical.endsWith(java.io.File.separator)) {
+                    bgDirCanonical
+                } else {
+                    bgDirCanonical + java.io.File.separator
+                }
+                val file = java.io.File(candidate).canonicalFile
+                file.isFile && file.path.startsWith(prefix)
+            } catch (_: Throwable) {
+                false
+            }
+        }
         val effectiveImagePath = when (settings.themeMode) {
-            ThemeMode.CUSTOM -> customThemeImagePath ?: settings.backgroundImagePath
+            ThemeMode.CUSTOM -> customThemeImagePath ?: safeSettingsBgPath
             ThemeMode.FROSTED_GLASS_LIGHT, ThemeMode.FROSTED_GLASS_DARK -> null
-            else -> settings.backgroundImagePath ?: customThemeImagePath
+            else -> safeSettingsBgPath ?: customThemeImagePath
         }
         val keyAlphaMultiplier = if (effectiveImagePath != null || effectiveFrosted) {
             (alphaFactor * 0.88f).coerceIn(0.30f, 0.95f)

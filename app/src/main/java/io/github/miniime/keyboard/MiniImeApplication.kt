@@ -74,7 +74,9 @@ class MiniImeApplication : Application() {
             touchCalibrationProvider = { touchCalibrationStore.current() },
             onTouchCalibrationRestored = { restored ->
                 touchCalibrationStore.replaceAll(restored)
-            }
+            },
+            isSafeModelPath = { zenzaiAiEngine.isSafeModelPath(it) },
+            isSafeBackgroundPath = { themeRepository.isSafeBackgroundPath(it) }
         )
 
         // Pre-warm conversion engine, JA->EN/proper noun dictionary, persistent learning & user dictionary off the UI thread.
