@@ -22,6 +22,7 @@ import java.util.zip.ZipInputStream
 object TsvDictionaryCodec {
 
     private const val MAX_IMPORT_BYTES = 16 * 1024 * 1024 // 16 MB safety cap
+    internal const val MAX_ZIP_ENTRIES = 64 // Zip-bomb entry count guard
     private val LOCALE_TAG_REGEX = Regex("^(?:all|[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*)$", RegexOption.IGNORE_CASE)
 
     val standardPosList: List<String> = listOf(
@@ -91,9 +92,14 @@ object TsvDictionaryCodec {
         val merged = mutableListOf<UserDictWord>()
         val seen = HashSet<String>()
         var totalBytesRead = 0L
+        var entryCount = 0
         ZipInputStream(inputStream).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw IllegalArgumentException("ZIP内のファイル数が上限（${MAX_ZIP_ENTRIES}件）を超えています")
+                }
                 try {
                     if (entry.isDirectory) continue
                     val nameLower = entry.name.lowercase()

@@ -18,20 +18,23 @@ OUT_SO="${ROOT_DIR}/app/src/main/jniLibs/arm64-v8a/libzenzai_llama.so"
 
 echo "=== Mini IME: Building azooKey/llama.cpp (${LLAMA_BRANCH} @ ${LLAMA_COMMIT:0:10}) for arm64-v8a ==="
 
-# Resolve Android NDK
+# Resolve Android NDK (prefer pinned NDK 27.2.12479018 for reproducible hardened builds)
+PINNED_NDK_VERSION="27.2.12479018"
 NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 if [[ -z "${NDK_DIR}" || ! -d "${NDK_DIR}" ]]; then
-  if [[ -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}/ndk" ]]; then
+  if [[ -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}/ndk/${PINNED_NDK_VERSION}" ]]; then
+    NDK_DIR="${ANDROID_HOME}/ndk/${PINNED_NDK_VERSION}"
+  elif [[ -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}/ndk" ]]; then
     NDK_DIR="$(ls -d "${ANDROID_HOME}"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
   fi
 fi
 
 if [[ -z "${NDK_DIR}" || ! -d "${NDK_DIR}" ]]; then
   if [[ -n "${ANDROID_HOME:-}" && -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]]; then
-    echo "Installing Android NDK 27.2.12479018 via sdkmanager..."
+    echo "Installing Android NDK ${PINNED_NDK_VERSION} via sdkmanager..."
     yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-    "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
-    NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+    "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${PINNED_NDK_VERSION}"
+    NDK_DIR="${ANDROID_HOME}/ndk/${PINNED_NDK_VERSION}"
   else
     echo "ERROR: ANDROID_NDK_HOME not found and sdkmanager unavailable."
     exit 1
@@ -121,8 +124,8 @@ cmake -S "${ROOT_DIR}/native/zenzai" -B "${BUILD_DIR}" \
   -DANDROID_STL=c++_static \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLAMA_CPP_DIR="${LLAMA_DIR}" \
-  -DCMAKE_C_FLAGS="-O3 -DNDEBUG -march=armv8.2-a+dotprod+fp16" \
-  -DCMAKE_CXX_FLAGS="-O3 -DNDEBUG -march=armv8.2-a+dotprod+fp16"
+  -DCMAKE_C_FLAGS="-O3 -DNDEBUG -march=armv8.2-a+dotprod+fp16 -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+  -DCMAKE_CXX_FLAGS="-O3 -DNDEBUG -march=armv8.2-a+dotprod+fp16 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
 
 NPROC="$(nproc 2>/dev/null || echo 4)"
 cmake --build "${BUILD_DIR}" --target zenzai_llama --parallel "${NPROC}"
@@ -143,11 +146,12 @@ mkdir -p "$(dirname "${OUT_SO}")"
 cp -f "${BUILT_SO}" "${OUT_SO}"
 ls -lh "${OUT_SO}"
 
-# Verify 16KB ELF segment alignment
+# Verify 16KB ELF segment alignment & binary hardening flags (Full RELRO, NX stack)
 LLVM_READELF="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 if [[ -x "${LLVM_READELF}" ]]; then
-  echo "=== ELF LOAD alignment check ==="
-  "${LLVM_READELF}" -l "${OUT_SO}" | grep -E "LOAD|Align" || true
+  echo "=== ELF LOAD alignment & security hardening check ==="
+  "${LLVM_READELF}" -l "${OUT_SO}" | grep -E "LOAD|GNU_RELRO|GNU_STACK|Align" || true
+  "${LLVM_READELF}" -d "${OUT_SO}" | grep -E "BIND_NOW|FLAGS" || true
 fi
 
 echo "=== Successfully built ${OUT_SO} ==="

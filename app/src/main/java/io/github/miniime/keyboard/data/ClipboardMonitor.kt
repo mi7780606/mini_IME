@@ -34,8 +34,10 @@ class ClipboardMonitor(
     private val listener = ClipboardManager.OnPrimaryClipChangedListener {
         try {
             if (suppressCaptureForPasswordField) return@OnPrimaryClipChangedListener
+            // Fail closed on cold boot until persisted privacy settings have loaded from DataStore.
+            if (!settingsRepository.isLoaded()) return@OnPrimaryClipChangedListener
             val quickSettings = settingsRepository.current()
-            if (settingsRepository.isLoaded() && (!quickSettings.clipboardEnabled || quickSettings.privateModeEnabled)) {
+            if (!quickSettings.clipboardEnabled || quickSettings.privateModeEnabled) {
                 return@OnPrimaryClipChangedListener
             }
 
@@ -49,12 +51,7 @@ class ClipboardMonitor(
             if (rawCharSeq.isEmpty()) return@OnPrimaryClipChangedListener
 
             // Truncate BEFORE converting to String so multi-MB clips never allocate on the Main thread.
-            // Use full upper bound (20000) before DataStore finishes loading so cold-boot clips aren't cut prematurely.
-            val maxChars = if (settingsRepository.isLoaded()) {
-                quickSettings.clipboardMaxCharsPerItem.coerceIn(50, 20000)
-            } else {
-                20000
-            }
+            val maxChars = quickSettings.clipboardMaxCharsPerItem.coerceIn(50, 20000)
             val rawTruncated = if (rawCharSeq.length > maxChars) {
                 var end = maxChars
                 if (end > 0 && Character.isHighSurrogate(rawCharSeq[end - 1])) end--

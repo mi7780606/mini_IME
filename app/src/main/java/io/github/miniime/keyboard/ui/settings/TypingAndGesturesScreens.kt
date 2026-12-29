@@ -786,13 +786,22 @@ fun ToolbarAndUtilitiesScreen(
                 }
                 if (settings.searchEnginePreset == SearchEnginePreset.CUSTOM) {
                     item {
+                        val isUrlValid = io.github.miniime.keyboard.data.SettingsRepository.isValidSearchUrlTemplate(customSearchUrl)
                         OutlinedTextField(
                             value = customSearchUrl,
-                            onValueChange = {
-                                customSearchUrl = it
-                                onUpdate { s -> s.copy(customSearchUrlTemplate = it) }
+                            onValueChange = { next ->
+                                customSearchUrl = next
+                                if (io.github.miniime.keyboard.data.SettingsRepository.isValidSearchUrlTemplate(next)) {
+                                    onUpdate { s -> s.copy(customSearchUrlTemplate = next.trim()) }
+                                }
                             },
                             label = { Text("検索URLテンプレート（%s に検索語が入ります）") },
+                            isError = customSearchUrl.isNotBlank() && !isUrlValid,
+                            supportingText = if (customSearchUrl.isNotBlank() && !isUrlValid) {
+                                { Text("https:// または http:// で始まる有効なURLを入力してください") }
+                            } else {
+                                null
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),

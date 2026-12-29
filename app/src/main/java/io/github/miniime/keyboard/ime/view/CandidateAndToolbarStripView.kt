@@ -154,6 +154,21 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         // Only dim stale AI text when inference genuinely takes a noticeable wait (>= 600ms),
         // eliminating per-keystroke 100% -> 42% -> 100% flicker during normal typing.
         private const val AI_PENDING_DIM_DELAY_MS = 600L
+
+        /**
+         * Determines whether the dedicated upper (2nd) AI/reading bar should draw a focus highlight.
+         * Never highlights the inverted Hiragana reading bar, and never double-highlights when Row 1
+         * already owns the focused item (such as during 変換 cycling through ひらがな/カタカナ/ローマ字).
+         */
+        fun shouldFocusDedicatedAiRow(
+            mirrorHiragana: Boolean,
+            lowerRowHandlesFocus: Boolean,
+            entryIndex: Int,
+            focusedIndex: Int
+        ): Boolean {
+            if (focusedIndex < 0 || mirrorHiragana || lowerRowHandlesFocus) return false
+            return entryIndex >= 0 && entryIndex == focusedIndex
+        }
     }
 
     private val density get() = resources.displayMetrics.density
@@ -462,11 +477,21 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             null
         }
 
+        // Keep original AI candidate visible in the lower strip (in normal text color) ONLY when
+        // personal learning overrode Live Conversion so the user can always tap back to AI in 1 tap.
+        val lowerCandidates = if (displayDedicatedAiRow && !liveOverriddenByLearningFlag) {
+            candidates.withIndex().filter { it.value.annotation != "AI" }
+        } else {
+            candidates.withIndex().toList()
+        }
+        val lowerRowHandlesFocus = focusedCandidateIndex >= 0 &&
+            lowerCandidates.any { it.index == focusedCandidateIndex }
+
         aiRowContainer.visibility = if (displayDedicatedAiRow) VISIBLE else GONE
         aiRowDivider.visibility = if (displayDedicatedAiRow) VISIBLE else GONE
         if (displayDedicatedAiRow) {
             aiRowDivider.setBackgroundColor(ThemeResolver.applyAlpha(t.candidateText, 0.14f))
-            renderDedicatedAiRow(t, aiEntry)
+            renderDedicatedAiRow(t, aiEntry, lowerRowHandlesFocus)
         }
 
         val forgetTarget = pendingForgetCandidate
@@ -485,13 +510,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         }
         forgetConfirmBar.visibility = GONE
 
-        // Keep original AI candidate visible in the lower strip (in normal text color) ONLY when
-        // personal learning overrode Live Conversion so the user can always tap back to AI in 1 tap.
-        val lowerCandidates = if (displayDedicatedAiRow && !liveOverriddenByLearningFlag) {
-            candidates.withIndex().filter { it.value.annotation != "AI" }
-        } else {
-            candidates.withIndex().toList()
-        }
         // Never show an empty 50dp candidate strip if the only candidate was hoisted into the AI row
         val showingCandidates = lowerCandidates.isNotEmpty() && !allToolsOpen
 
@@ -542,7 +560,8 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
 
     private fun renderDedicatedAiRow(
         t: ResolvedTheme,
-        aiEntry: IndexedValue<CandidateItem>?
+        aiEntry: IndexedValue<CandidateItem>?,
+        lowerRowHandlesFocus: Boolean = false
     ) {
         val aiTextColor = resolveAiTextColor(t)
         val showConvertBtn = isComposingFlag && showAiConvertBtnFlag
@@ -589,13 +608,23 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             }
             desiredText = currentPendingPreedit
             desiredColor = aiTextColor
-            desiredFocused = hiraIdx >= 0 && hiraIdx == focusedCandidateIndex
+            desiredFocused = shouldFocusDedicatedAiRow(
+                mirrorHiragana = true,
+                lowerRowHandlesFocus = lowerRowHandlesFocus,
+                entryIndex = hiraIdx,
+                focusedIndex = focusedCandidateIndex
+            )
             desiredTag = hiraCand
         } else if (aiEntry != null) {
             cancelAiPendingDimTimer()
             desiredText = aiEntry.value.value
             desiredColor = aiTextColor
-            desiredFocused = aiEntry.index == focusedCandidateIndex
+            desiredFocused = shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = lowerRowHandlesFocus,
+                entryIndex = aiEntry.index,
+                focusedIndex = focusedCandidateIndex
+            )
             desiredTag = aiEntry.value
         } else if (staleAiPreviewText.isNotEmpty()) {
             // Keep stale text at full opacity while typing; only dim if waiting >= 600ms after the latest keystroke

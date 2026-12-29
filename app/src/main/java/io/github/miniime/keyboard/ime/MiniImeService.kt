@@ -33,6 +33,7 @@ import io.github.miniime.keyboard.data.EmojiUsageEntity
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.OneHandedMode
 import io.github.miniime.keyboard.data.SearchEnginePreset
+import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.SnippetEntity
 import io.github.miniime.keyboard.data.ToolbarActionId
 import io.github.miniime.keyboard.data.ZenzaiPromptFormat
@@ -1599,11 +1600,16 @@ class MiniImeService : InputMethodService() {
         if (query.isEmpty()) return
         val encoded = URLEncoder.encode(query, "UTF-8")
         val template = if (settings.searchEnginePreset == SearchEnginePreset.CUSTOM) {
-            settings.customSearchUrlTemplate
+            SettingsRepository.sanitizeSearchUrlTemplate(settings.customSearchUrlTemplate)
         } else {
             settings.searchEnginePreset.urlTemplate
         }
         val url = if (template.contains("%s")) template.replace("%s", encoded) else "$template$encoded"
+        if (!SettingsRepository.isValidWebSearchUrl(url)) {
+            Toast.makeText(this, "無効な検索URLのため開けませんでした（http/https のみ対応）", Toast.LENGTH_SHORT).show()
+            closeWebSearch()
+            return
+        }
         val uri = Uri.parse(url)
         try {
             val customTabs = CustomTabsIntent.Builder().build()

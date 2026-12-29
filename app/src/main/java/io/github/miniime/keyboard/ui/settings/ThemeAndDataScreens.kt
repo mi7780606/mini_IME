@@ -222,7 +222,7 @@ fun ThemeCustomizationScreen(
                         backgroundOpacityDefault = settings.backgroundOpacity,
                         backgroundImageDimAlpha = settings.backgroundImageDimAlpha
                     )
-                    val bgFile = settings.backgroundImagePath?.let { File(it) }?.takeIf { it.exists() }
+                    val bgFile = app.themeRepository.resolveSafeBackgroundFile(settings.backgroundImagePath)
                         ?: activeCustom?.imageFile?.takeIf { it.exists() }
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         app.themeRepository.exportThemeZip(spec, bgFile, out)
@@ -1825,6 +1825,11 @@ fun BackupAndResetScreen(
                     Text(
                         "すべての設定、定型文、ピン留めクリップボード、ユーザー辞書、変換学習履歴、誤入力防止の押しグセ・フリック角度学習データを1つのJSONファイルに保存・復元できます。",
                         style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "※ バックアップJSONは暗号化されずに保存されます。ピン留めクリップボードや学習履歴が含まれるため、共有フォルダや公開クラウドへの保存にはご注意ください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { exportBackupLauncher.launch("mini_ime_backup.json") }) {

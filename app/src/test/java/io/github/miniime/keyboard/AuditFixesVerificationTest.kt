@@ -33,6 +33,7 @@ import io.github.miniime.keyboard.ime.ShiftState
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
+import io.github.miniime.keyboard.ime.view.CandidateAndToolbarStripView
 import io.github.miniime.keyboard.ime.view.ToolbarDropMode
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
 import io.github.miniime.keyboard.theme.ThemeRepository
@@ -1841,6 +1842,195 @@ class AuditFixesVerificationTest {
                 settingsLoaded = true,
                 settings = enabledSettings,
                 zenzaiStatus = ZenzaiStatus(modelLoaded = false, lastError = "モデルファイルが見つかりません")
+            )
+        )
+    }
+
+    @Test
+    fun phase1SecurityHardeningBlocksBackupPathInjectionAndPathTraversal() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("mini_ime_sec_test").toFile()
+        try {
+            val modelsDir = java.io.File(tempRoot, "zenzai_models").apply { mkdirs() }
+            val evilSiblingDir = java.io.File(tempRoot, "zenzai_models_evil").apply { mkdirs() }
+            val dbFile = java.io.File(tempRoot, "mini_ime.db").apply { writeText("sqlite") }
+            val validModel = java.io.File(modelsDir, "model.gguf").apply { writeText("GGUF") }
+            val evilSiblingModel = java.io.File(evilSiblingDir, "spoof.gguf").apply { writeText("GGUF") }
+            val traversalPath = java.io.File(modelsDir, "../mini_ime.db").path
+
+            // H-1: Directory containment check
+            assertTrue(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, validModel.path))
+            assertFalse(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, dbFile.path))
+            assertFalse(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, evilSiblingModel.path))
+            assertFalse(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, traversalPath))
+            assertFalse(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, null))
+            assertFalse(io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, "   "))
+
+            // I-4: Filename sanitization blocks dot-only / hidden / traversal names
+            assertEquals("zenzai_model.gguf", io.github.miniime.keyboard.engine.ZenzaiAiEngine.sanitizeImportedFileName(".."))
+            assertEquals("zenzai_model.gguf", io.github.miniime.keyboard.engine.ZenzaiAiEngine.sanitizeImportedFileName("."))
+            assertEquals("zenzai_model.gguf", io.github.miniime.keyboard.engine.ZenzaiAiEngine.sanitizeImportedFileName("..."))
+            assertEquals("hidden.gguf", io.github.miniime.keyboard.engine.ZenzaiAiEngine.sanitizeImportedFileName("..hidden.gguf"))
+            assertTrue(io.github.miniime.keyboard.engine.ZenzaiAiEngine.sanitizeImportedFileName("a".repeat(300)).length <= 128)
+
+            // H-1: BackupManager NEVER adopts aiModelPath or backgroundImagePath from untrusted backup JSON
+            val maliciousBackup = ImeSettings(
+                aiConversionEnabled = true,
+                aiModelPath = dbFile.absolutePath,
+                aiModelDisplayName = "evil",
+                backgroundImagePath = dbFile.absolutePath
+            )
+            val restoredEmptyDevice = io.github.miniime.keyboard.data.BackupManager.resolveRestoredSettings(
+                imported = maliciousBackup,
+                existingLocal = ImeSettings(),
+                isSafeModelPath = { io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, it) },
+                isSafeBackgroundPath = { false }
+            )
+            assertEquals(null, restoredEmptyDevice.aiModelPath)
+            assertEquals(null, restoredEmptyDevice.aiModelDisplayName)
+            assertFalse(restoredEmptyDevice.aiConversionEnabled)
+            assertEquals(null, restoredEmptyDevice.backgroundImagePath)
+
+            // Valid local device paths ARE preserved when restoring backup JSON on the same device
+            val localDevice = ImeSettings(
+                aiModelPath = validModel.absolutePath,
+                aiModelDisplayName = "zenz-v3.5-xsmall (Q8_0)",
+                backgroundImagePath = "/safe/backgrounds/bg_1.img"
+            )
+            val restoredSameDevice = io.github.miniime.keyboard.data.BackupManager.resolveRestoredSettings(
+                imported = maliciousBackup,
+                existingLocal = localDevice,
+                isSafeModelPath = { io.github.miniime.keyboard.engine.ZenzaiAiEngine.isPathWithinDirectory(modelsDir, it) },
+                isSafeBackgroundPath = { it == "/safe/backgrounds/bg_1.img" }
+            )
+            assertEquals(validModel.absolutePath, restoredSameDevice.aiModelPath)
+            assertEquals("zenz-v3.5-xsmall (Q8_0)", restoredSameDevice.aiModelDisplayName)
+            assertTrue(restoredSameDevice.aiConversionEnabled)
+            assertEquals("/safe/backgrounds/bg_1.img", restoredSameDevice.backgroundImagePath)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun phase1SecurityHardeningVerifiesModelSha256SearchUrlsZipEntriesAndIntentPrefill() {
+        // M-3: Curated model catalog verifies SHA-256 strictly and rejects size-only spoofing
+        for (model in RecommendedAiModelCatalog.models) {
+            assertEquals(64, model.sha256.length)
+            val (name, fmt) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat(
+                rawDisplayName = "ggml-model-Q8_0.gguf",
+                sizeBytes = model.exactSizeBytes,
+                sha256Hex = model.sha256.uppercase()
+            )
+            assertEquals(model.displayName, name)
+            assertEquals(model.promptFormat, fmt)
+        }
+        val spoofedSha = "0".repeat(64)
+        val (spoofName, _) = RecommendedAiModelCatalog.resolveDisplayNameAndFormat(
+            rawDisplayName = "untrusted-custom.gguf",
+            sizeBytes = 58_415_808L, // Same byte size as zenz-v3.5-xsmall, wrong SHA-256
+            sha256Hex = spoofedSha
+        )
+        assertEquals("untrusted-custom.gguf", spoofName)
+
+        // L-1: Web search URL scheme & host validation
+        for (preset in io.github.miniime.keyboard.data.SearchEnginePreset.entries) {
+            assertTrue(SettingsRepository.isValidSearchUrlTemplate(preset.urlTemplate))
+        }
+        assertTrue(SettingsRepository.isValidSearchUrlTemplate("https://search.brave.com/search?q=%s"))
+        assertTrue(SettingsRepository.isValidSearchUrlTemplate("http://localhost:8080/search?q=%s"))
+        assertTrue(SettingsRepository.isValidWebSearchUrl("https://www.google.com/search?q=%E6%97%A5%E6%9C%AC%E8%AA%9E"))
+
+        val badUrls = listOf(
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "file:///data/data/io.github.miniime.keyboard/databases/mini_ime.db",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "tel:09012345678",
+            "content://settings/secure",
+            "https://",
+            "https:///path?q=%s",
+            "https://example.com/search?q=%s\nX-Injected: 1"
+        )
+        for (bad in badUrls) {
+            assertFalse("Expected invalid template: $bad", SettingsRepository.isValidSearchUrlTemplate(bad))
+            assertEquals(
+                io.github.miniime.keyboard.data.SearchEnginePreset.GOOGLE.urlTemplate,
+                SettingsRepository.sanitize(ImeSettings(customSearchUrlTemplate = bad)).customSearchUrlTemplate
+            )
+        }
+
+        // L-3: Gboard ZIP dictionary enforces MAX_ZIP_ENTRIES limit
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            for (i in 1..(TsvDictionaryCodec.MAX_ZIP_ENTRIES + 1)) {
+                zos.putNextEntry(java.util.zip.ZipEntry("entry_$i.txt"))
+                zos.write("てすと\tテスト\tja-JP\n".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        var threwTooManyEntries = false
+        try {
+            TsvDictionaryCodec.parseTsv(baos.toByteArray().inputStream())
+        } catch (_: IllegalArgumentException) {
+            threwTooManyEntries = true
+        }
+        assertTrue("ZIP exceeding MAX_ZIP_ENTRIES must be rejected", threwTooManyEntries)
+
+        // I-3: SettingsActivity intent prefill strips control chars & caps length surrogate-safely
+        assertEquals("めあど", io.github.miniime.keyboard.ui.settings.SettingsActivity.sanitizeIntentPrefill(" \nめあど\r\t\u0000 ", 64))
+        assertEquals(64, io.github.miniime.keyboard.ui.settings.SettingsActivity.sanitizeIntentPrefill("あ".repeat(200), 64).length)
+        assertEquals(128, io.github.miniime.keyboard.ui.settings.SettingsActivity.sanitizeIntentPrefill("漢".repeat(300), 128).length)
+        // Surrogate pair boundary: 63 ASCII chars + 2-char emoji = 65 UTF-16 units; cap at 64 must not leave orphan high surrogate
+        val emojiBoundary = "a".repeat(63) + "\uD83D\uDE00"
+        val truncatedEmoji = io.github.miniime.keyboard.ui.settings.SettingsActivity.sanitizeIntentPrefill(emojiBoundary, 64)
+        assertEquals(63, truncatedEmoji.length)
+    }
+
+    @Test
+    fun dedicatedAiRowNeverDoubleFocusesWhenConvertCycleSelectsHiraganaOrLowerRow() {
+        // Mirror ON (2nd row shows Hiragana): selecting Hiragana (index 0) via 変換 must NEVER focus 2nd row
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = true,
+                lowerRowHandlesFocus = true,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = true,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        // Mirror OFF (2nd row shows AI text): when 変換 cycling focuses Row 1 (even if text matches AI), never focus 2nd row
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = true,
+                entryIndex = 0,
+                focusedIndex = 0
+            )
+        )
+        // Idle (no focus index) -> false
+        assertFalse(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = -1
+            )
+        )
+        // Only when an upper-only AI entry is explicitly focused without a Row 1 match
+        assertTrue(
+            CandidateAndToolbarStripView.shouldFocusDedicatedAiRow(
+                mirrorHiragana = false,
+                lowerRowHandlesFocus = false,
+                entryIndex = 0,
+                focusedIndex = 0
             )
         )
     }
