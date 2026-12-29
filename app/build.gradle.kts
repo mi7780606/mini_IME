@@ -50,17 +50,22 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             val customReleaseKs = signingConfigs.getByName("release").storeFile
+            // Security (M-4): NEVER silently fall back to the debug keystore for release builds.
+            // Without RELEASE_KEYSTORE_PATH, Gradle outputs an explicit unsigned APK (`app-release-unsigned.apk`).
             signingConfig = if (customReleaseKs != null && customReleaseKs.exists()) {
                 signingConfigs.getByName("release")
             } else {
-                // Sign personal/sideloaded release builds with the same persistent ~/.android/debug.keystore
-                // so local PC builds and GitHub Actions builds (Debug & Release) always upgrade in-place.
-                signingConfigs.getByName("debug")
+                null
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("sideload") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
         debug {
             applicationIdSuffix = ".debug"

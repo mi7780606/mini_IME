@@ -37,13 +37,20 @@ if(ANDROID)
         -O3
         -fvisibility=hidden
         -fno-exceptions
+        -fstack-protector-strong
+        -D_FORTIFY_SOURCE=2
+        -Wall
+        -Wextra
     )
 
-    # Android 15+ 16KB page-size alignment requirement
+    # Android 15+ 16KB page-size alignment + ELF security hardening (Full RELRO + NX stack)
     target_link_options(zenzai_llama PRIVATE
         "-Wl,-z,max-page-size=16384"
         "-Wl,-z,common-page-size=16384"
         "-Wl,--gc-sections"
+        "-Wl,-z,relro"
+        "-Wl,-z,now"
+        "-Wl,-z,noexecstack"
     )
 
     target_link_libraries(zenzai_llama PRIVATE

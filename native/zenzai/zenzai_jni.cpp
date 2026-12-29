@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +19,35 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+constexpr jsize kMaxPromptBytes = 16384;
+constexpr int32_t kMaxPromptTokens = 4096;
+constexpr int32_t kMaxPieceBytes = 4096;
+constexpr size_t kMaxGeneratedBytes = 16384;
+
+std::string sanitize_ascii(const std::string & in) {
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if (c >= 0x20 && c <= 0x7E) {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('?');
+        }
+    }
+    return out;
+}
+
+void sanitize_ascii_inplace(char * buf, size_t maxLen) {
+    if (buf == nullptr || maxLen == 0) return;
+    buf[maxLen - 1] = '\0';
+    for (size_t i = 0; i < maxLen && buf[i] != '\0'; ++i) {
+        const unsigned char c = static_cast<unsigned char>(buf[i]);
+        if (c < 0x20 || c > 0x7E) {
+            buf[i] = '?';
+        }
+    }
+}
 
 std::once_flag g_backend_once;
 std::mutex g_engine_mutex;
@@ -131,7 +161,13 @@ int32_t tokenize_single_pass(
         const llama_vocab * vocab,
         const std::string & text,
         std::vector<llama_token> & outTokens) {
-    const size_t initialCap = std::max<size_t>(text.size() + 16, 64);
+    if (text.empty() || text.size() > static_cast<size_t>(kMaxPromptBytes)) {
+        outTokens.clear();
+        return -1;
+    }
+    const size_t initialCap = std::min<size_t>(
+            std::max<size_t>(text.size() + 16, 64),
+            static_cast<size_t>(kMaxPromptTokens));
     outTokens.resize(initialCap);
     int32_t n = llama_tokenize(
             vocab,
@@ -142,10 +178,14 @@ int32_t tokenize_single_pass(
             /*add_special=*/true,
             /*parse_special=*/false);
     if (n < 0) {
-        const int32_t needed = -n;
-        if (needed <= 0) {
+        if (n == INT32_MIN) {
             outTokens.clear();
-            return n;
+            return -1;
+        }
+        const int32_t needed = -n;
+        if (needed <= 0 || needed > kMaxPromptTokens) {
+            outTokens.clear();
+            return -1;
         }
         outTokens.resize(static_cast<size_t>(needed));
         n = llama_tokenize(
@@ -157,9 +197,9 @@ int32_t tokenize_single_pass(
                 /*add_special=*/true,
                 /*parse_special=*/false);
     }
-    if (n <= 0) {
+    if (n <= 0 || n > kMaxPromptTokens) {
         outTokens.clear();
-        return n;
+        return -1;
     }
     outTokens.resize(static_cast<size_t>(n));
     return n;
@@ -292,7 +332,22 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeLoadModel(
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     sparams.no_perf = true;
     llama_sampler * sampler = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+    llama_sampler * greedy = llama_sampler_init_greedy();
+    if (sampler == nullptr || greedy == nullptr) {
+        if (greedy != nullptr) {
+            llama_sampler_free(greedy);
+        }
+        if (sampler != nullptr) {
+            llama_sampler_free(sampler);
+        }
+        llama_batch_free(batch);
+        llama_free(ctx);
+        llama_model_free(model);
+        g_last_diag = "sampler_init_failed";
+        LOGE("Failed to initialize llama_sampler");
+        return JNI_FALSE;
+    }
+    llama_sampler_chain_add(sampler, greedy);
 
     g_model = model;
     g_ctx = ctx;
@@ -307,6 +362,7 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeLoadModel(
     const llama_vocab * vocab = llama_model_get_vocab(model);
     char descBuf[96] = "unknown";
     llama_model_desc(model, descBuf, sizeof(descBuf));
+    sanitize_ascii_inplace(descBuf, sizeof(descBuf));
     char diagBuf[256];
     std::snprintf(
             diagBuf,
@@ -379,7 +435,7 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeConvert(
     }
 
     const jsize promptLen = env->GetArrayLength(jPromptUtf8);
-    if (promptLen <= 0) {
+    if (promptLen <= 0 || promptLen > kMaxPromptBytes) {
         return nullptr;
     }
 
@@ -571,9 +627,22 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeConvert(
                 /*lstrip=*/0,
                 /*special=*/false);
         if (pieceLen > 0) {
-            generated.append(pieceBuf, static_cast<size_t>(pieceLen));
+            const size_t safeLen = std::min<size_t>(static_cast<size_t>(pieceLen), sizeof(pieceBuf));
+            if (generated.size() + safeLen > kMaxGeneratedBytes) {
+                stopReason = "max_bytes";
+                break;
+            }
+            generated.append(pieceBuf, safeLen);
         } else if (pieceLen < 0) {
+            if (pieceLen == INT32_MIN) {
+                stopReason = "piece_overflow";
+                break;
+            }
             const int32_t neededPiece = -pieceLen;
+            if (neededPiece <= 0 || neededPiece > kMaxPieceBytes) {
+                stopReason = "piece_too_large";
+                break;
+            }
             std::string dynPiece(static_cast<size_t>(neededPiece), '\0');
             const int32_t retryLen = llama_token_to_piece(
                     vocab,
@@ -582,8 +651,13 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeConvert(
                     neededPiece,
                     /*lstrip=*/0,
                     /*special=*/false);
-            if (retryLen > 0) {
-                generated.append(dynPiece.data(), static_cast<size_t>(retryLen));
+            if (retryLen > 0 && retryLen <= neededPiece) {
+                const size_t safeRetryLen = static_cast<size_t>(retryLen);
+                if (generated.size() + safeRetryLen > kMaxGeneratedBytes) {
+                    stopReason = "max_bytes";
+                    break;
+                }
+                generated.append(dynPiece.data(), safeRetryLen);
             }
         }
         if (!generated.empty()) {
@@ -632,10 +706,13 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeConvert(
             stopReason);
     g_last_diag = diagBuf;
 
-    // Discard non-terminated/runaway max_tokens decodes so truncated or looping Kanji
+    // Discard non-terminated / overflow decodes so truncated or looping Kanji
     // outputs never replace valid Mozc conversions in Live Conversion.
-    if (std::strcmp(stopReason, "max_tokens") == 0) {
-        LOGW("Zenzai discarded non-terminated max_tokens output: %s", diagBuf);
+    if (std::strcmp(stopReason, "max_tokens") == 0 ||
+        std::strcmp(stopReason, "max_bytes") == 0 ||
+        std::strcmp(stopReason, "piece_overflow") == 0 ||
+        std::strcmp(stopReason, "piece_too_large") == 0) {
+        LOGW("Zenzai discarded abnormal/non-terminated output: %s", diagBuf);
         return nullptr;
     }
 
@@ -673,7 +750,8 @@ Java_io_github_miniime_keyboard_engine_ZenzaiJni_nativeGetLastDiag(
         JNIEnv * env,
         jclass /*clazz*/) {
     std::lock_guard<std::mutex> lock(g_engine_mutex);
-    return env->NewStringUTF(g_last_diag.c_str());
+    const std::string safeDiag = sanitize_ascii(g_last_diag);
+    return env->NewStringUTF(safeDiag.c_str());
 }
 
 } // extern "C"

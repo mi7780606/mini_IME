@@ -6,34 +6,61 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${ROOT_DIR}/mozc-build"
 MOZC_DIR="${WORK_DIR}/mozc"
-MOZC_REF="${MOZC_REF:-master}"
+MOZC_REPO="https://github.com/google/mozc.git"
+MOZC_COMMIT="${MOZC_COMMIT:-83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb}"
+
+BAZELISK_VERSION="v1.25.0"
+BAZELISK_SHA256="fd8fdff418a1758887520fa42da7e6ae39aefc788cf5e7f7bb8db6934d279fc4"
 
 JNI_OUT_DIR="${ROOT_DIR}/app/src/main/jniLibs/arm64-v8a"
 ASSETS_OUT_DIR="${ROOT_DIR}/app/src/main/assets"
 
-echo "=== Mini IME: Upstream Mozc Native Build (arm64-v8a + mozc.data) ==="
+echo "=== Mini IME: Upstream Mozc Native Build (arm64-v8a + mozc.data @ ${MOZC_COMMIT:0:10}) ==="
 
 mkdir -p "${WORK_DIR}" "${JNI_OUT_DIR}" "${ASSETS_OUT_DIR}"
 
-# Ensure bazelisk is available
+# Ensure Bazelisk is available (verify pinned SHA-256 before executing downloaded binary)
 if command -v bazelisk >/dev/null 2>&1; then
   BAZEL_CMD="bazelisk"
-elif [[ -x "${WORK_DIR}/bazelisk" ]]; then
-  BAZEL_CMD="${WORK_DIR}/bazelisk"
 else
-  echo "Downloading Bazelisk..."
-  curl -fsSL "https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64" -o "${WORK_DIR}/bazelisk"
-  chmod +x "${WORK_DIR}/bazelisk"
-  BAZEL_CMD="${WORK_DIR}/bazelisk"
+  BAZEL_BIN="${WORK_DIR}/bazelisk"
+  if [[ ! -f "${BAZEL_BIN}" ]] || ! echo "${BAZELISK_SHA256}  ${BAZEL_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+    echo "Downloading Bazelisk ${BAZELISK_VERSION}..."
+    rm -f "${BAZEL_BIN}" "${BAZEL_BIN}.tmp"
+    curl -fsSL "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64" -o "${BAZEL_BIN}.tmp"
+    echo "${BAZELISK_SHA256}  ${BAZEL_BIN}.tmp" | sha256sum -c -
+    mv -f "${BAZEL_BIN}.tmp" "${BAZEL_BIN}"
+    chmod +x "${BAZEL_BIN}"
+  fi
+  BAZEL_CMD="${BAZEL_BIN}"
 fi
 
-# Clone upstream google/mozc (submodules are NOT required; update_deps.py fetches NDK & deps)
-if [[ ! -d "${MOZC_DIR}/.git" ]]; then
-  echo "Cloning google/mozc (${MOZC_REF})..."
-  git clone --depth 1 --branch "${MOZC_REF}" https://github.com/google/mozc.git "${MOZC_DIR}"
-else
-  echo "Using existing Mozc checkout at ${MOZC_DIR}"
+# Fetch pinned upstream google/mozc commit (submodules not required; update_deps.py fetches NDK & deps)
+if [[ -d "${MOZC_DIR}/.git" ]]; then
+  CURRENT_HEAD="$(git -C "${MOZC_DIR}" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "${CURRENT_HEAD}" != "${MOZC_COMMIT}" ]]; then
+    echo "Refreshing Mozc checkout from ${CURRENT_HEAD} to pinned ${MOZC_COMMIT}..."
+    rm -rf "${MOZC_DIR}"
+  fi
 fi
+
+if [[ ! -d "${MOZC_DIR}/.git" ]]; then
+  echo "Fetching google/mozc @ ${MOZC_COMMIT}..."
+  mkdir -p "${MOZC_DIR}"
+  git -C "${MOZC_DIR}" init
+  git -C "${MOZC_DIR}" remote add origin "${MOZC_REPO}"
+  git -C "${MOZC_DIR}" fetch --depth 1 origin "${MOZC_COMMIT}"
+  git -C "${MOZC_DIR}" checkout --detach FETCH_HEAD
+else
+  echo "Using existing verified Mozc checkout at ${MOZC_DIR}"
+fi
+
+VERIFIED_MOZC_HEAD="$(git -C "${MOZC_DIR}" rev-parse HEAD)"
+if [[ "${VERIFIED_MOZC_HEAD}" != "${MOZC_COMMIT}" ]]; then
+  echo "ERROR: Mozc commit mismatch (expected ${MOZC_COMMIT}, got ${VERIFIED_MOZC_HEAD})"
+  exit 1
+fi
+echo "Verified google/mozc commit: ${VERIFIED_MOZC_HEAD}"
 
 cd "${MOZC_DIR}/src"
 
