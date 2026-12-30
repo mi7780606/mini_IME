@@ -185,8 +185,8 @@ fun AiConversionSettingsScreen(
                             Text(
                                 text = when {
                                     zenzaiStatus.isLoadingModel -> "AI モデル読込中..."
-                                    zenzaiStatus.modelLoaded && settings.aiConversionEnabled -> "端末内 AI 変換: 稼働中"
-                                    zenzaiStatus.modelLoaded -> "端末内 AI 変換: オフ（モデル読込済み）"
+                                    zenzaiStatus.modelLoaded && settings.aiConversionEnabled -> "AI 変換: 稼働中"
+                                    zenzaiStatus.modelLoaded -> "AI 変換: オフ（モデル読込済み）"
                                     !zenzaiStatus.libraryLoaded -> "AI 推論エンジン未配置"
                                     settings.aiModelPath == null -> "AI モデル未設定"
                                     else -> "待機中"
@@ -244,7 +244,7 @@ fun AiConversionSettingsScreen(
             item {
                 SwitchSettingRow(
                     title = "ライブ変換（リアルタイム変換）",
-                    subtitle = "入力欄はひらがなのまま上段バーでリアルタイム変換し、確定やキーボード終了時に変換結果を反映します（ツールバーからも切替可能）",
+                    subtitle = "入力した文字をリアルタイムで自動変換します（ツールバーから切替可能）",
                     checked = settings.liveConversionEnabled,
                     onCheckedChange = { v -> onUpdate { it.copy(liveConversionEnabled = v) } }
                 )
@@ -253,17 +253,17 @@ fun AiConversionSettingsScreen(
             if (settings.liveConversionEnabled) {
                 item {
                     SwitchSettingRow(
-                        title = "入力欄へリアルタイムに事前反映",
-                        subtitle = "アプリ側の送信ボタンでそのまま送信したいときに便利です（入力停止後に落ち着いて反映・ツールバーからも切替可能）",
+                        title = "入力欄に変換内容を直接反映",
+                        subtitle = "オフの時は入力欄にひらがなが表示され、確定キーを押した時にまとめて反映されます（ツールバーから切替可能）",
                         checked = settings.liveConversionMirrorToEditor,
                         onCheckedChange = { v -> onUpdate { it.copy(liveConversionMirrorToEditor = v) } }
                     )
                 }
                 item {
                     SwitchSettingRow(
-                        title = "AI 変換を専用の上段バーに表示（2段表示）",
+                        title = "ライブ変換専用の上段バーを表示",
                         subtitle = if (settings.aiConversionEnabled) {
-                            "ライブ変換オン時に AI 変換結果（事前反映オン時はひらがな）を専用の上段バーへ表示します"
+                            "ライブ変換オン時に入力内容（ひらがな）を専用の上段バーへ表示します（直接反映がオフの時は変換内容が表示されます）"
                         } else {
                             "※「AI 変換を有効化」をオンにすると利用できます"
                         },
@@ -287,7 +287,7 @@ fun AiConversionSettingsScreen(
                 }
             }
 
-            item { HorizontalDivider(); SectionHeader("AI モデル管理（完全オフライン）") }
+            item { HorizontalDivider(); SectionHeader("AI モデル管理") }
             item {
                 Column(
                     modifier = Modifier
@@ -685,7 +685,7 @@ fun AiConversionSettingsScreen(
                     )
                     if (settings.liveConversionEnabled && settings.liveConversionMirrorToEditor) {
                         SliderSettingRow(
-                            title = "事前反映の落ち着き待ち（ちらつき防止）",
+                            title = "直接反映の落ち着き待ち（ちらつき防止）",
                             valueLabel = "${settings.liveMirrorSettleDelayMs} ms",
                             value = settings.liveMirrorSettleDelayMs.toFloat(),
                             valueRange = 0f..500f,

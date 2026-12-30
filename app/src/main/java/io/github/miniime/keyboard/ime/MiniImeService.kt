@@ -1674,7 +1674,7 @@ class MiniImeService : InputMethodService() {
                 showPanel(ActivePanel.KEYBOARD)
                 Toast.makeText(
                     this,
-                    if (next) "事前入力（入力欄反映）: ON" else "事前入力（入力欄反映）: OFF（入力欄はひらがな）",
+                    if (next) "直接反映（入力欄反映）: ON" else "直接反映（入力欄反映）: OFF（入力欄はひらがな）",
                     Toast.LENGTH_SHORT
                 ).show()
                 serviceScope.launch {

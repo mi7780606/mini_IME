@@ -291,7 +291,7 @@ class ToolsGridPanelView(context: Context) : LinearLayout(context) {
             val iconTint = if (isActive) theme.accentKeyBg else theme.keyText
             val labelText = when {
                 tool == ToolbarActionId.LIVE_CONVERSION && isActive -> "ライブ変換 ON"
-                tool == ToolbarActionId.LIVE_EDITOR_MIRROR && isActive -> "事前入力 ON"
+                tool == ToolbarActionId.LIVE_EDITOR_MIRROR && isActive -> "直接反映 ON"
                 tool == ToolbarActionId.PRIVATE_MODE && isActive -> "プライベート ON"
                 else -> tool.label
             }

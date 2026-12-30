@@ -27,7 +27,7 @@ object RecommendedAiModelCatalog {
         RecommendedAiModel(
             id = "zenz-v3.5-xsmall-q8",
             displayName = "zenz-v3.5-xsmall (Q8_0)",
-            badge = "おすすめ・高速",
+            badge = "高速",
             sizeLabel = "55.7 MB",
             exactSizeBytes = 58_415_808L,
             sha256 = "47267b1158ef284d6b1229afd96c66ac6e1c520c41f73219792c49c9381df64b",

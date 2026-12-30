@@ -614,11 +614,11 @@ fun ThemeCustomizationScreen(
                 HorizontalDivider()
                 ExpandableSettingsSection(
                     title = "詳細デザイン設定",
-                    subtitle = "すりガラス・余白・角丸・文字サイズ・スペースバー・背景画像・テーマZIP"
+                    subtitle = "背面ブラー・余白・角丸・文字サイズ・スペースバー・背景画像・テーマZIP"
                 ) {
-                    SectionHeader("すりガラス・透過")
+                    SectionHeader("背面ブラー・透過")
                     SwitchSettingRow(
-                        title = "すりガラス効果（背面ブラー）",
+                        title = "背面ブラー",
                         subtitle = "Android 14+ のシステムブラーでキーボード背面を透過ぼかしします",
                         checked = settings.frostedGlassEnabled,
                         onCheckedChange = { v ->

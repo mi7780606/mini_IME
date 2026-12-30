@@ -491,7 +491,7 @@ private fun SettingsHomeScreen(
                 OutlinedTextField(
                     value = testInputText,
                     onValueChange = { testInputText = it },
-                    label = { Text("試し打ちエリア（ここで入力を確認）") },
+                    label = { Text("試し打ちエリア") },
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3
                 )
@@ -519,12 +519,12 @@ private fun SettingsHomeScreen(
             }
 
             item {
-                HomeCategoryLabel("操作と見た目")
+                HomeCategoryLabel("操作と外観")
                 Card {
                     Column {
                         NavMenuRow(
                             icon = Icons.Default.Gesture,
-                            title = "ジェスチャー・操作",
+                            title = "ジェスチャー・ショートカット",
                             subtitle = "スペースバーカーソル移動・スワイプ削除・長押し編集ショートカット",
                             onClick = { onNavigate("gestures") }
                         )
@@ -539,7 +539,7 @@ private fun SettingsHomeScreen(
                         NavMenuRow(
                             icon = Icons.Default.Palette,
                             title = "外観・レイアウト",
-                            subtitle = "テーマ・高さ・キー枠線・フリック表示・すりガラス・背景画像",
+                            subtitle = "テーマ・高さ・キー枠線・フリック表示・背景画像",
                             onClick = { onNavigate("theme") }
                         )
                     }

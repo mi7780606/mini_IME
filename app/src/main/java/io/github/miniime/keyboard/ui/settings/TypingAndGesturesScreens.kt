@@ -173,7 +173,7 @@ fun TypingSettingsScreen(
             }
             item {
                 SliderSettingRow(
-                    title = "フリック感度（発動距離）",
+                    title = "フリック感度",
                     valueLabel = "${settings.flickSensitivityDp.roundToInt()} dp",
                     value = settings.flickSensitivityDp,
                     valueRange = 12f..40f,
@@ -246,7 +246,7 @@ fun TypingSettingsScreen(
             item {
                 SwitchSettingRow(
                     title = "予測候補に絵文字を表示",
-                    subtitle = "「わらう」「ありがとう」「ねこ」などの読みから絵文字を提案します",
+                    subtitle = "「わらう→😃」「ありがとう→🙇」「ねこ→🐈️」などの読みから絵文字を提案します",
                     checked = settings.emojiCandidatesEnabled,
                     onCheckedChange = { v -> onUpdate { it.copy(emojiCandidatesEnabled = v) } }
                 )
@@ -418,7 +418,7 @@ fun GboardWuGesturesScreen(
     onUpdate: ((ImeSettings) -> ImeSettings) -> Unit,
     onBack: () -> Unit
 ) {
-    SettingsSubScaffold(title = "ジェスチャー・操作", onBack = onBack) { modifier ->
+    SettingsSubScaffold(title = "ジェスチャー・ショートカット", onBack = onBack) { modifier ->
         LazyColumn(modifier = modifier) {
             item { SectionHeader("カーソル移動（スペースバー）") }
             item {
@@ -1241,7 +1241,7 @@ private fun EnBottomCustomKeysCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "英字下段のカスタムキー（. の右の2キー）",
+                text = "下段のカスタムキー",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -1313,12 +1313,12 @@ private fun EnBottomCustomKeysCard(
             OutlinedButton(onClick = { onUpdateKeys(key2, key1) }) {
                 Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("2つのキーを左右入れ替え（$key1 ⇄ $key2）")
+                Text("左右入れ替え（$key1 ⇄ $key2）")
             }
 
             ExpandableSettingsSection(
                 title = "左・右キーを個別に設定",
-                subtitle = "左（. の右）: $key1 ／ 右（Enter の左）: $key2"
+                subtitle = "左: $key1 ／ 右: $key2"
             ) {
                 Column(
                     modifier = Modifier
@@ -1327,7 +1327,7 @@ private fun EnBottomCustomKeysCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "左キー（. の右）",
+                        text = "左キー",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1360,7 +1360,7 @@ private fun EnBottomCustomKeysCard(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
                     Text(
-                        text = "右キー（Enter の左）",
+                        text = "右キー",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1423,12 +1423,12 @@ private fun FlickSensitivityTestPad(
     val isFlickTriggered = displayedDir != null && displayedDir != FlickDirection.CENTER
     val displayedChar = displayedDir?.let { group.charFor(it) } ?: "あ"
     val directionLabel = when (displayedDir) {
-        null -> "「あ」キーを触って試せます"
-        FlickDirection.CENTER -> "判定：あ（タップ）"
-        FlickDirection.LEFT -> "判定：い（左フリック発動）"
-        FlickDirection.UP -> "判定：う（上フリック発動）"
-        FlickDirection.RIGHT -> "判定：え（右フリック発動）"
-        FlickDirection.DOWN -> "判定：お（下フリック発動）"
+        null -> "キーを触って試せます"
+        FlickDirection.CENTER -> "判定：あ"
+        FlickDirection.LEFT -> "判定：い（左フリック）"
+        FlickDirection.UP -> "判定：う（上フリック）"
+        FlickDirection.RIGHT -> "判定：え（右フリック）"
+        FlickDirection.DOWN -> "判定：お（下フリック）"
     }
     val stateBadge = when {
         isTouching && isFlickTriggered -> "フリック発動"

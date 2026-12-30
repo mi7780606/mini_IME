@@ -48,10 +48,10 @@ enum class FlickIndicatorStyle(val label: String) {
 
 @Serializable
 enum class ZenzaiPromptFormat(val label: String) {
-    V3("zenz-v3 系（v3.5 / v3.2 / v3.1・推奨）"),
+    V3("zenz-v3 系（v3.5 / v3.2 / v3.1）"),
     SWEET_ZENZ("sweet-zenz 系（v1.2 / v1.1 / v1）"),
     V2("zenz-v2 系（v2.5 / v2）"),
-    V1("zenz-v1（文脈なし）")
+    V1("zenz-v1")
 }
 
 @Serializable
@@ -89,7 +89,7 @@ enum class SearchEnginePreset(val label: String, val urlTemplate: String) {
 enum class ToolbarActionId(val label: String, @DrawableRes val iconRes: Int) {
     CLIPBOARD("クリップボード", R.drawable.ic_ime_clipboard),
     LIVE_CONVERSION("ライブ変換", R.drawable.ic_ime_live_convert),
-    LIVE_EDITOR_MIRROR("事前入力", R.drawable.ic_ime_live_mirror),
+    LIVE_EDITOR_MIRROR("直接反映", R.drawable.ic_ime_live_mirror),
     PRIVATE_MODE("プライベート", R.drawable.ic_ime_private_mode),
     SNIPPETS("定型文", R.drawable.ic_ime_snippets),
     TEXT_EDIT("テキスト編集", R.drawable.ic_ime_text_edit),
