@@ -2159,12 +2159,12 @@ class AuditFixesVerificationTest {
     @Test
     fun katakanaOnlyLoanwordDictLoadsLowercaseAndPreservesProperNouns() {
         val properFile = java.io.File("src/main/assets/ja_en_proper_dict.tsv")
-        val kataGzFile = java.io.File("src/main/assets/katakana_en_dict.tsv.gz")
+        val kataFile = java.io.File("src/main/assets/katakana_en_dict.tsv")
         assertTrue("ja_en_proper_dict.tsv must exist", properFile.exists())
-        assertTrue("katakana_en_dict.tsv.gz must exist", kataGzFile.exists())
+        assertTrue("katakana_en_dict.tsv must exist (plain .tsv so Android AAPT2 never strips .gz)", kataFile.exists())
 
         val properCount = properFile.inputStream().use { JapaneseEnglishCandidateHelper.loadFromStream(it) }
-        val kataCount = kataGzFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromGzipStream(it) }
+        val kataCount = kataFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromStream(it) }
         assertTrue("Proper dict should load > 2000 entries, got $properCount", properCount > 2000)
         assertTrue("Katakana dict should load > 25000 entries, got $kataCount", kataCount > 25000)
 
@@ -2218,9 +2218,9 @@ class AuditFixesVerificationTest {
     @Test
     fun compoundKatakanaDpLooseVariantsAndLoanwordSlot2BoostWorkCleanly() {
         val properFile = java.io.File("src/main/assets/ja_en_proper_dict.tsv")
-        val kataGzFile = java.io.File("src/main/assets/katakana_en_dict.tsv.gz")
+        val kataFile = java.io.File("src/main/assets/katakana_en_dict.tsv")
         properFile.inputStream().use { JapaneseEnglishCandidateHelper.loadFromStream(it) }
-        kataGzFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromGzipStream(it) }
+        kataFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromStream(it) }
 
         // 1. Loose Katakana variant normalization (omitted internal ー / っ)
         val looseComputer = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(

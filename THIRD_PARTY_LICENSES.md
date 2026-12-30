@@ -50,7 +50,7 @@ This application bundles or builds upon the following third-party open-source co
 
 - `app/src/main/assets/en_words.txt`: Curated frequency-ranked offline English word list created for Mini IME's English input prediction and typo correction, distributed under this repository's Apache License 2.0.
 - `app/src/main/assets/ja_en_proper_dict.tsv`: Curated offline Japanese-reading to English / proper-noun lookup table created for Mini IME, distributed under this repository's Apache License 2.0.
-- `app/src/main/assets/katakana_en_dict.tsv.gz`: Compressed offline Katakana-loanword to lowercase English dictionary derived from:
+- `app/src/main/assets/katakana_en_dict.tsv`: Offline Katakana-loanword to lowercase English dictionary (compressed inside APK) derived from:
   - **EJDict-hand** (https://github.com/kujirahand/EJDict) — **CC0 1.0 Universal (Public Domain)**
   - **CMU Pronouncing Dictionary (`cmudict`)** (https://github.com/cmusphinx/cmudict) — **BSD-2-Clause License** (`Copyright (C) 1993-2015 Carnegie Mellon University`)
 

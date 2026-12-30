@@ -25,7 +25,7 @@ import java.util.zip.GZIPInputStream
 object JapaneseEnglishCandidateHelper {
 
     private const val ASSET_DICT_NAME = "ja_en_proper_dict.tsv"
-    private const val ASSET_KATAKANA_DICT_NAME = "katakana_en_dict.tsv.gz"
+    private const val ASSET_KATAKANA_DICT_NAME = "katakana_en_dict.tsv"
     private const val RANK_PROPER_DEFAULT = 50
     private const val RANK_LOAN_FALLBACK = 9999
 
@@ -130,9 +130,7 @@ object JapaneseEnglishCandidateHelper {
                 emptyList()
             }
             val katakana = try {
-                context.assets.open(ASSET_KATAKANA_DICT_NAME).use { raw ->
-                    GZIPInputStream(raw).use { gz -> parseTsvEntries(gz, defaultRank = RANK_LOAN_FALLBACK) }
-                }
+                context.assets.open(ASSET_KATAKANA_DICT_NAME).use { parseTsvEntries(it, defaultRank = RANK_LOAN_FALLBACK) }
             } catch (_: Throwable) {
                 emptyList()
             }
@@ -940,10 +938,11 @@ object JapaneseEnglishCandidateHelper {
         // - Strong Katakana loanword context + direct/compound match -> slot 2 (right behind #1 Katakana)
         // - Raw JA_QWERTY English word match -> slot 3
         // - Ordinary Japanese sentence/word -> slot 4 (never intrudes on top Kanji)
+        val aiOffset = if (baseCandidates.firstOrNull()?.annotation == "AI") 1 else 0
         val insertPos = when {
-            loanwordContext && hasDirectLoanwordMatch -> minOf(1, baseCandidates.size)
-            prioritizeHigh -> minOf(2, baseCandidates.size)
-            else -> minOf(3, baseCandidates.size)
+            loanwordContext && hasDirectLoanwordMatch -> minOf(1 + aiOffset, baseCandidates.size)
+            prioritizeHigh -> minOf(2 + aiOffset, baseCandidates.size)
+            else -> minOf(3 + aiOffset, baseCandidates.size)
         }
         val merged = ArrayList<CandidateItem>(baseCandidates.size + toAdd.size)
         merged.addAll(baseCandidates.subList(0, insertPos))
