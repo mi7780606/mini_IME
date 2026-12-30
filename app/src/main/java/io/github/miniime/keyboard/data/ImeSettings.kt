@@ -3,7 +3,27 @@ package io.github.miniime.keyboard.data
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import io.github.miniime.keyboard.R
+import io.github.miniime.keyboard.engine.KeyboardInputMode
 import kotlinx.serialization.Serializable
+
+@Serializable
+enum class JapaneseKeyboardLayout(val label: String) {
+    TWELVE_KEY("12キー（フリック）"),
+    QWERTY_ROMAJI("QWERTY（ローマ字）");
+
+    fun toInputMode(): KeyboardInputMode = when (this) {
+        TWELVE_KEY -> KeyboardInputMode.JA_12KEY
+        QWERTY_ROMAJI -> KeyboardInputMode.JA_QWERTY
+    }
+
+    companion object {
+        fun fromInputMode(mode: KeyboardInputMode): JapaneseKeyboardLayout? = when (mode) {
+            KeyboardInputMode.JA_12KEY -> TWELVE_KEY
+            KeyboardInputMode.JA_QWERTY -> QWERTY_ROMAJI
+            else -> null
+        }
+    }
+}
 
 @Serializable
 enum class OneHandedMode {
@@ -99,6 +119,8 @@ enum class ToolbarActionId(val label: String, @DrawableRes val iconRes: Int) {
 @Serializable
 data class ImeSettings(
     // --- Basic Typing & Japanese Flick ---
+    val jaPortraitLayout: JapaneseKeyboardLayout = JapaneseKeyboardLayout.TWELVE_KEY,
+    val jaLandscapeLayout: JapaneseKeyboardLayout = JapaneseKeyboardLayout.QWERTY_ROMAJI,
     val jaFlickOnly: Boolean = false,
     val flickSensitivityDp: Float = 19f,
     val showFlickGuidePopup: Boolean = true,

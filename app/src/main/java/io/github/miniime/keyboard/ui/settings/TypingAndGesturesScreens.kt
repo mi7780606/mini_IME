@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
 import io.github.miniime.keyboard.data.SearchEnginePreset
 import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
@@ -95,6 +96,54 @@ fun TypingSettingsScreen(
     SettingsSubScaffold(title = "入力・変換", onBack = onBack) { modifier ->
         LazyColumn(modifier = modifier) {
             item { SectionHeader("日本語入力") }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "縦画面のキーボード配列",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        JapaneseKeyboardLayout.entries.forEach { layout ->
+                            FilterChip(
+                                selected = settings.jaPortraitLayout == layout,
+                                onClick = { onUpdate { it.copy(jaPortraitLayout = layout) } },
+                                label = { Text(layout.label) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "横画面のキーボード配列",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        JapaneseKeyboardLayout.entries.forEach { layout ->
+                            FilterChip(
+                                selected = settings.jaLandscapeLayout == layout,
+                                onClick = { onUpdate { it.copy(jaLandscapeLayout = layout) } },
+                                label = { Text(layout.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "※ ツールバーの「配列切替」ボタンからも現在の画面向きに合わせていつでも切り替えられます",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             item {
                 SwitchSettingRow(
                     title = "フリック入力のみ（トグル無効）",

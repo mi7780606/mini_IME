@@ -435,9 +435,11 @@ class KeyboardCanvasView(context: Context) : View(context) {
         keyBorderPaint.color = t.keyBorder
         keyBorderPaint.strokeWidth = dp(1f)
 
-        val baseLabelSp = dp(if (grid.isTwelveKey) 22.5f else 19.5f) * settings.keyFontScale
-        val specialLabelSp = dp(15f) * settings.keyFontScale
-        val subLabelSp = dp(9.5f) * settings.keyFontScale
+        val isLandscapeView = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val orientationTextScale = if (isLandscapeView && grid.isTwelveKey) 0.86f else 1.0f
+        val baseLabelSp = dp(if (grid.isTwelveKey) 22.5f else 19.5f) * settings.keyFontScale * orientationTextScale
+        val specialLabelSp = dp(15f) * settings.keyFontScale * orientationTextScale
+        val subLabelSp = dp(9.5f) * settings.keyFontScale * orientationTextScale
 
         // Index active pointers once per frame (zero per-key iterator allocations!)
         activePointerByKey.clear()
@@ -675,30 +677,32 @@ class KeyboardCanvasView(context: Context) : View(context) {
     }
 
     private fun drawKanaModifierKey(canvas: Canvas, rect: RectF, primaryColor: Int, hintColor: Int) {
+        val fitScale = (rect.height() / dp(46f)).coerceIn(0.74f, 1.0f)
         labelPaint.color = primaryColor
-        labelPaint.textSize = dp(18.5f) * settings.keyFontScale
-        val topY = rect.centerY() - dp(1f)
+        labelPaint.textSize = dp(18.5f) * settings.keyFontScale * fitScale
+        val topY = rect.centerY() - dp(1f) * fitScale
         canvas.drawText("゛゜", rect.centerX(), topY, labelPaint)
 
         subLabelPaint.color = hintColor
-        subLabelPaint.textSize = dp(9.5f) * settings.keyFontScale
-        val botY = rect.centerY() + dp(13.5f)
+        subLabelPaint.textSize = dp(9.5f) * settings.keyFontScale * fitScale
+        val botY = (rect.centerY() + dp(13.5f) * fitScale).coerceAtMost(rect.bottom - dp(3f))
         canvas.drawText("大⇔小", rect.centerX(), botY, subLabelPaint)
     }
 
     private fun drawPunctuationCross(canvas: Canvas, rect: RectF, primaryColor: Int, hintColor: Int) {
         val cx = rect.centerX()
         val cy = rect.centerY()
-        val spreadX = dp(15.5f) * settings.keyFontScale
-        val spreadY = dp(12f) * settings.keyFontScale
+        val fitScale = (rect.height() / dp(46f)).coerceIn(0.76f, 1.0f)
+        val spreadX = (dp(15.5f) * settings.keyFontScale * fitScale).coerceAtMost(rect.width() * 0.32f)
+        val spreadY = (dp(12f) * settings.keyFontScale * fitScale).coerceAtMost(rect.height() * 0.30f)
 
         labelPaint.color = primaryColor
-        labelPaint.textSize = dp(16.5f) * settings.keyFontScale
+        labelPaint.textSize = dp(16.5f) * settings.keyFontScale * fitScale
         val centerBase = cy - (labelPaint.descent() + labelPaint.ascent()) / 2f
         canvas.drawText("、", cx, centerBase, labelPaint)
 
         subLabelPaint.color = hintColor
-        subLabelPaint.textSize = dp(11.5f) * settings.keyFontScale
+        subLabelPaint.textSize = dp(11.5f) * settings.keyFontScale * fitScale
         val subShift = -(subLabelPaint.descent() + subLabelPaint.ascent()) / 2f
         canvas.drawText("?", cx, cy - spreadY + subShift, subLabelPaint)
         canvas.drawText("。", cx - spreadX, cy + subShift, subLabelPaint)
@@ -717,7 +721,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
         t: ResolvedTheme
     ) {
         val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
-        val cell = dp(40f)
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val cell = dp(if (isLandscape) 34f else 40f)
         val minCx = cell * 1.6f
         val maxCx = width - cell * 1.6f
         val cx = if (maxCx >= minCx) anchor.centerX().coerceIn(minCx, maxCx) else width / 2f

@@ -504,7 +504,7 @@ private fun SettingsHomeScreen(
                         NavMenuRow(
                             icon = Icons.Default.Keyboard,
                             title = "入力・変換",
-                            subtitle = "フリック感度・予測候補・誤入力防止アシスト・英語入力・バイブ/打鍵音",
+                            subtitle = "配列設定（12キー / QWERTY）・フリック感度・予測候補・誤入力防止・英語入力",
                             onClick = { onNavigate("typing") }
                         )
                         HorizontalDivider()

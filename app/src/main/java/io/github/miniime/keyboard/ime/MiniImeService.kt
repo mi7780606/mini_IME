@@ -31,6 +31,7 @@ import io.github.miniime.keyboard.R
 import io.github.miniime.keyboard.data.ClipboardEntity
 import io.github.miniime.keyboard.data.EmojiUsageEntity
 import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
 import io.github.miniime.keyboard.data.OneHandedMode
 import io.github.miniime.keyboard.data.SearchEnginePreset
 import io.github.miniime.keyboard.data.SettingsRepository
@@ -103,7 +104,6 @@ class MiniImeService : InputMethodService() {
     private var resolvedTheme: ResolvedTheme? = null
     private var inputMode: KeyboardInputMode = KeyboardInputMode.JA_12KEY
     private var lastJapaneseMode: KeyboardInputMode = KeyboardInputMode.JA_12KEY
-    private var portraitJapaneseMode: KeyboardInputMode = KeyboardInputMode.JA_12KEY
     private var isLandscape: Boolean = false
     private var lastLanguageMode: KeyboardInputMode = KeyboardInputMode.JA_12KEY
     private var shiftState: ShiftState = ShiftState.OFF
@@ -248,10 +248,15 @@ class MiniImeService : InputMethodService() {
                     settings.liveConversionLearningEnabled != updated.liveConversionLearningEnabled ||
                     settings.liveConversionUserDictionaryEnabled != updated.liveConversionUserDictionaryEnabled
                 val privacyChanged = settings.privateModeEnabled != updated.privateModeEnabled
+                val layoutChanged = settings.jaPortraitLayout != updated.jaPortraitLayout ||
+                    settings.jaLandscapeLayout != updated.jaLandscapeLayout
                 settings = updated
                 app.clipboardMonitor.suppressCaptureForPasswordField = isEffectivelyPrivate()
                 if (privacyChanged && isEffectivelyPrivate()) {
                     cancelPendingAiConversion()
+                }
+                if (layoutChanged) {
+                    syncOrientationMode(resources.configuration, commitIfSwitching = true)
                 }
                 configureActiveEngine(allowBlockingInit = false)
                 if (liveChanged && currentPreedit.isNotEmpty() && convertCyclePos < 0) {
@@ -726,7 +731,7 @@ class MiniImeService : InputMethodService() {
             clearConvertCycleState()
         }
 
-        // Sync portrait/landscape orientation BEFORE field overrides so landscape always uses JA_QWERTY for Japanese
+        // Sync portrait/landscape orientation BEFORE field overrides using configured per-orientation layouts
         syncOrientationMode(resources.configuration, commitIfSwitching = false)
 
         if (wantsEnOverride) {
@@ -744,14 +749,20 @@ class MiniImeService : InputMethodService() {
         } else if (modeBeforeFieldOverride != null) {
             // Restore the user's prior Japanese / language mode when returning to a regular text field
             val restored = modeBeforeFieldOverride!!
+            val resolvedJa = resolveJapaneseModeForOrientation(
+                isLandscape = isLandscape,
+                portraitLayout = settings.jaPortraitLayout,
+                landscapeLayout = settings.jaLandscapeLayout
+            )
             inputMode = if (restored == KeyboardInputMode.JA_12KEY || restored == KeyboardInputMode.JA_QWERTY) {
-                resolveJapaneseModeForOrientation(isLandscape, portraitJapaneseMode)
+                shiftState = ShiftState.OFF
+                resolvedJa
             } else {
                 restored
             }
             lastLangBeforeFieldOverride?.let { savedLang ->
                 lastLanguageMode = if (savedLang == KeyboardInputMode.JA_12KEY || savedLang == KeyboardInputMode.JA_QWERTY) {
-                    resolveJapaneseModeForOrientation(isLandscape, portraitJapaneseMode)
+                    resolvedJa
                 } else {
                     savedLang
                 }
@@ -796,44 +807,30 @@ class MiniImeService : InputMethodService() {
         val nowLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         val wasLandscape = isLandscape
         isLandscape = nowLandscape
-        val targetJaMode = resolveJapaneseModeForOrientation(nowLandscape, portraitJapaneseMode)
+        val targetJaMode = resolveJapaneseModeForOrientation(
+            isLandscape = nowLandscape,
+            portraitLayout = settings.jaPortraitLayout,
+            landscapeLayout = settings.jaLandscapeLayout
+        )
         var modeChanged = false
 
-        if (nowLandscape) {
-            if (!wasLandscape && (lastJapaneseMode == KeyboardInputMode.JA_12KEY || lastJapaneseMode == KeyboardInputMode.JA_QWERTY)) {
-                portraitJapaneseMode = lastJapaneseMode
-            }
-            lastJapaneseMode = KeyboardInputMode.JA_QWERTY
-            if (inputMode == KeyboardInputMode.JA_12KEY) {
-                if (commitIfSwitching) commitComposingIfNeeded()
-                inputMode = KeyboardInputMode.JA_QWERTY
-                modeChanged = true
-            }
-            if (lastLanguageMode == KeyboardInputMode.JA_12KEY) {
-                lastLanguageMode = KeyboardInputMode.JA_QWERTY
-            }
-            if (modeBeforeFieldOverride == KeyboardInputMode.JA_12KEY) {
-                modeBeforeFieldOverride = KeyboardInputMode.JA_QWERTY
-            }
-            if (lastLangBeforeFieldOverride == KeyboardInputMode.JA_12KEY) {
-                lastLangBeforeFieldOverride = KeyboardInputMode.JA_QWERTY
-            }
-        } else if (wasLandscape) {
-            lastJapaneseMode = targetJaMode
-            if (inputMode == KeyboardInputMode.JA_QWERTY && targetJaMode != KeyboardInputMode.JA_QWERTY) {
-                if (commitIfSwitching) commitComposingIfNeeded()
-                inputMode = targetJaMode
-                modeChanged = true
-            }
-            if (lastLanguageMode == KeyboardInputMode.JA_QWERTY) {
-                lastLanguageMode = targetJaMode
-            }
-            if (modeBeforeFieldOverride == KeyboardInputMode.JA_QWERTY) {
-                modeBeforeFieldOverride = targetJaMode
-            }
-            if (lastLangBeforeFieldOverride == KeyboardInputMode.JA_QWERTY) {
-                lastLangBeforeFieldOverride = targetJaMode
-            }
+        lastJapaneseMode = targetJaMode
+        if ((inputMode == KeyboardInputMode.JA_12KEY || inputMode == KeyboardInputMode.JA_QWERTY) &&
+            inputMode != targetJaMode
+        ) {
+            if (commitIfSwitching) commitComposingIfNeeded()
+            inputMode = targetJaMode
+            shiftState = ShiftState.OFF
+            modeChanged = true
+        }
+        if (lastLanguageMode == KeyboardInputMode.JA_12KEY || lastLanguageMode == KeyboardInputMode.JA_QWERTY) {
+            lastLanguageMode = targetJaMode
+        }
+        if (modeBeforeFieldOverride == KeyboardInputMode.JA_12KEY || modeBeforeFieldOverride == KeyboardInputMode.JA_QWERTY) {
+            modeBeforeFieldOverride = targetJaMode
+        }
+        if (lastLangBeforeFieldOverride == KeyboardInputMode.JA_12KEY || lastLangBeforeFieldOverride == KeyboardInputMode.JA_QWERTY) {
+            lastLangBeforeFieldOverride = targetJaMode
         }
         return modeChanged || (wasLandscape != nowLandscape)
     }
@@ -1725,25 +1722,44 @@ class MiniImeService : InputMethodService() {
             }
             ToolbarActionId.LAYOUT_SWITCH -> {
                 commitComposingWithMirrorFallback()
-                inputMode = when (inputMode) {
-                    KeyboardInputMode.JA_12KEY -> {
-                        lastJapaneseMode = KeyboardInputMode.JA_QWERTY
-                        if (!isLandscape) portraitJapaneseMode = KeyboardInputMode.JA_QWERTY
-                        lastLanguageMode = KeyboardInputMode.JA_QWERTY
-                        KeyboardInputMode.JA_QWERTY
+                val toggledLayout: JapaneseKeyboardLayout? = when (inputMode) {
+                    KeyboardInputMode.JA_12KEY -> JapaneseKeyboardLayout.QWERTY_ROMAJI
+                    KeyboardInputMode.JA_QWERTY -> JapaneseKeyboardLayout.TWELVE_KEY
+                    else -> null
+                }
+                if (toggledLayout != null) {
+                    val land = isLandscape
+                    settings = if (land) {
+                        settings.copy(jaLandscapeLayout = toggledLayout)
+                    } else {
+                        settings.copy(jaPortraitLayout = toggledLayout)
                     }
-                    KeyboardInputMode.JA_QWERTY -> {
-                        lastJapaneseMode = KeyboardInputMode.JA_12KEY
-                        if (!isLandscape) portraitJapaneseMode = KeyboardInputMode.JA_12KEY
-                        lastLanguageMode = KeyboardInputMode.JA_12KEY
-                        KeyboardInputMode.JA_12KEY
+                    val targetMode = toggledLayout.toInputMode()
+                    inputMode = targetMode
+                    lastJapaneseMode = targetMode
+                    lastLanguageMode = targetMode
+                    shiftState = ShiftState.OFF
+                    Toast.makeText(
+                        this,
+                        "${if (land) "横画面" else "縦画面"}の日本語配列: ${toggledLayout.label}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    serviceScope.launch {
+                        app.settingsRepository.update {
+                            if (land) it.copy(jaLandscapeLayout = toggledLayout)
+                            else it.copy(jaPortraitLayout = toggledLayout)
+                        }
                     }
-                    else -> {
-                        val jaTarget = resolveJapaneseModeForOrientation(isLandscape, portraitJapaneseMode)
-                        lastJapaneseMode = jaTarget
-                        lastLanguageMode = jaTarget
-                        jaTarget
-                    }
+                } else {
+                    val jaTarget = resolveJapaneseModeForOrientation(
+                        isLandscape = isLandscape,
+                        portraitLayout = settings.jaPortraitLayout,
+                        landscapeLayout = settings.jaLandscapeLayout
+                    )
+                    inputMode = jaTarget
+                    lastJapaneseMode = jaTarget
+                    lastLanguageMode = jaTarget
+                    shiftState = ShiftState.OFF
                 }
                 configureActiveEngine()
                 showPanel(ActivePanel.KEYBOARD)
@@ -4090,7 +4106,8 @@ class MiniImeService : InputMethodService() {
                     commitTextOutput("　")
                 }
                 else -> {
-                    val spaceText = if (inputMode == KeyboardInputMode.JA_12KEY && !settings.jaHalfWidthSpace) {
+                    val isJapaneseMode = inputMode == KeyboardInputMode.JA_12KEY || inputMode == KeyboardInputMode.JA_QWERTY
+                    val spaceText = if (isJapaneseMode && !settings.jaHalfWidthSpace) {
                         "　"
                     } else {
                         " "
@@ -4121,11 +4138,32 @@ class MiniImeService : InputMethodService() {
                     KeyboardInputMode.EN_QWERTY
                 }
                 KeyboardInputMode.EN_QWERTY -> {
-                    lastLanguageMode = lastJapaneseMode
-                    lastJapaneseMode
+                    val jaMode = resolveJapaneseModeForOrientation(
+                        isLandscape = isLandscape,
+                        portraitLayout = settings.jaPortraitLayout,
+                        landscapeLayout = settings.jaLandscapeLayout
+                    )
+                    lastJapaneseMode = jaMode
+                    lastLanguageMode = jaMode
+                    shiftState = ShiftState.OFF
+                    jaMode
                 }
                 // From Numpad / Symbols, return to the previous JA/EN keyboard cleanly
-                KeyboardInputMode.NUMPAD, KeyboardInputMode.SYMBOLS -> lastLanguageMode
+                KeyboardInputMode.NUMPAD, KeyboardInputMode.SYMBOLS -> {
+                    if (lastLanguageMode == KeyboardInputMode.JA_12KEY || lastLanguageMode == KeyboardInputMode.JA_QWERTY) {
+                        val jaMode = resolveJapaneseModeForOrientation(
+                            isLandscape = isLandscape,
+                            portraitLayout = settings.jaPortraitLayout,
+                            landscapeLayout = settings.jaLandscapeLayout
+                        )
+                        lastJapaneseMode = jaMode
+                        lastLanguageMode = jaMode
+                        shiftState = ShiftState.OFF
+                        jaMode
+                    } else {
+                        lastLanguageMode
+                    }
+                }
             }
             configureActiveEngine()
             updateAutoCapitalize()
@@ -4145,10 +4183,8 @@ class MiniImeService : InputMethodService() {
             inputMode = targetMode
             if (targetMode == KeyboardInputMode.JA_12KEY || targetMode == KeyboardInputMode.JA_QWERTY) {
                 lastJapaneseMode = targetMode
-                if (!isLandscape) {
-                    portraitJapaneseMode = targetMode
-                }
                 lastLanguageMode = targetMode
+                shiftState = ShiftState.OFF
             } else if (targetMode == KeyboardInputMode.EN_QWERTY) {
                 lastLanguageMode = targetMode
             }
@@ -4278,14 +4314,18 @@ class MiniImeService : InputMethodService() {
         }
 
         /**
-         * Resolves the effective Japanese input mode for the device's current orientation:
-         * landscape always uses QWERTY Romaji (`JA_QWERTY`), while portrait restores the user's
-         * preferred portrait Japanese layout (`JA_12KEY` by default).
+         * Resolves the effective Japanese input mode for the device's current orientation
+         * according to the user's configured portrait & landscape Japanese keyboard layouts.
          */
         fun resolveJapaneseModeForOrientation(
             isLandscape: Boolean,
-            portraitJapaneseMode: KeyboardInputMode
-        ): KeyboardInputMode = if (isLandscape) KeyboardInputMode.JA_QWERTY else portraitJapaneseMode
+            portraitLayout: JapaneseKeyboardLayout = JapaneseKeyboardLayout.TWELVE_KEY,
+            landscapeLayout: JapaneseKeyboardLayout = JapaneseKeyboardLayout.QWERTY_ROMAJI
+        ): KeyboardInputMode = if (isLandscape) {
+            landscapeLayout.toInputMode()
+        } else {
+            portraitLayout.toInputMode()
+        }
 
         const val MIRROR_BACKGROUND_DEBOUNCE_CAP_MS = 70L
         const val MIRROR_BACKSPACE_DEBOUNCE_MS = 180L

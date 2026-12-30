@@ -413,27 +413,70 @@ class AuditFixesVerificationTest {
 
     @Test
     fun landscapeOrientationUsesQwertyRomajiAndIncludesChoonKey() {
+        // Default settings preserve 12-key in portrait & QWERTY Romaji in landscape
+        val defaults = ImeSettings()
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY, defaults.jaPortraitLayout)
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI, defaults.jaLandscapeLayout)
+
+        // All 4 configurable (portrait, landscape) combinations resolve cleanly
         assertEquals(
             KeyboardInputMode.JA_QWERTY,
             MiniImeService.resolveJapaneseModeForOrientation(
                 isLandscape = true,
-                portraitJapaneseMode = KeyboardInputMode.JA_12KEY
+                portraitLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY,
+                landscapeLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI
             )
         )
         assertEquals(
             KeyboardInputMode.JA_12KEY,
             MiniImeService.resolveJapaneseModeForOrientation(
                 isLandscape = false,
-                portraitJapaneseMode = KeyboardInputMode.JA_12KEY
+                portraitLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY,
+                landscapeLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI
             )
         )
         assertEquals(
             KeyboardInputMode.JA_QWERTY,
             MiniImeService.resolveJapaneseModeForOrientation(
                 isLandscape = false,
-                portraitJapaneseMode = KeyboardInputMode.JA_QWERTY
+                portraitLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI,
+                landscapeLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI
             )
         )
+        assertEquals(
+            KeyboardInputMode.JA_12KEY,
+            MiniImeService.resolveJapaneseModeForOrientation(
+                isLandscape = true,
+                portraitLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI,
+                landscapeLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY
+            )
+        )
+
+        // Enum <-> KeyboardInputMode conversion and JSON backup round-trip
+        assertEquals(
+            io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY,
+            io.github.miniime.keyboard.data.JapaneseKeyboardLayout.fromInputMode(KeyboardInputMode.JA_12KEY)
+        )
+        assertEquals(
+            io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI,
+            io.github.miniime.keyboard.data.JapaneseKeyboardLayout.fromInputMode(KeyboardInputMode.JA_QWERTY)
+        )
+        assertEquals(null, io.github.miniime.keyboard.data.JapaneseKeyboardLayout.fromInputMode(KeyboardInputMode.EN_QWERTY))
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val customSettings = ImeSettings(
+            jaPortraitLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI,
+            jaLandscapeLayout = io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY
+        )
+        val decodedCustom = json.decodeFromString(
+            ImeSettings.serializer(),
+            json.encodeToString(ImeSettings.serializer(), customSettings)
+        )
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI, decodedCustom.jaPortraitLayout)
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY, decodedCustom.jaLandscapeLayout)
+        val decodedLegacy = json.decodeFromString(ImeSettings.serializer(), "{}")
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.TWELVE_KEY, decodedLegacy.jaPortraitLayout)
+        assertEquals(io.github.miniime.keyboard.data.JapaneseKeyboardLayout.QWERTY_ROMAJI, decodedLegacy.jaLandscapeLayout)
 
         val jaQwerty = KeyboardLayouts.build(
             mode = KeyboardInputMode.JA_QWERTY,
