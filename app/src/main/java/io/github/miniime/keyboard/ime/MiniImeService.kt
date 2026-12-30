@@ -419,11 +419,6 @@ class MiniImeService : InputMethodService() {
                 override fun onSwipeDownDismiss() {
                     requestHideSelf(0)
                 }
-                override fun onTogglePinToolbar() {
-                    serviceScope.launch {
-                        app.settingsRepository.update { it.copy(toolbarPinnedOpen = !it.toolbarPinnedOpen) }
-                    }
-                }
             }
         }
 
@@ -1927,10 +1922,11 @@ class MiniImeService : InputMethodService() {
     }
 
     private fun resolvePreferredLiveUserDict(reading: String): String? {
-        if (!settings.liveConversionUserDictionaryEnabled || reading.length < 2) return null
-        return UserDictionaryCandidateHelper.findExactMatch(
+        if (reading.length < 2) return null
+        return UserDictionaryCandidateHelper.findLiveExactMatch(
             preedit = reading,
-            userDictEntries = app.engineManager.userDictionarySnapshot()
+            userDictEntries = app.engineManager.userDictionarySnapshot(),
+            globalEnabled = settings.liveConversionUserDictionaryEnabled
         )
     }
 
@@ -3438,7 +3434,8 @@ class MiniImeService : InputMethodService() {
                 val fallback = selectMirrorEnterFallbackCandidate(
                     preedit = currentPreedit,
                     candidates = currentCandidates,
-                    allowUserDictionary = settings.liveConversionUserDictionaryEnabled
+                    allowUserDictionary = settings.liveConversionUserDictionaryEnabled,
+                    preferredUserDictValue = resolvePreferredLiveUserDict(currentPreedit)
                 )
                 if (fallback != null) {
                     liveConvertedCandidate = fallback
@@ -4446,13 +4443,15 @@ class MiniImeService : InputMethodService() {
         fun selectMirrorEnterFallbackCandidate(
             preedit: String,
             candidates: List<CandidateItem>,
-            allowUserDictionary: Boolean = false
+            allowUserDictionary: Boolean = false,
+            preferredUserDictValue: String? = null
         ): CandidateItem? {
             if (preedit.length < 2 || candidates.isEmpty()) return null
             val liveFallback = LiveConversionHelper.selectLiveCandidate(
                 preedit = preedit,
                 candidates = candidates,
                 preferAi = true,
+                preferredUserDictValue = preferredUserDictValue,
                 allowUserDictionaryInNativeFallback = allowUserDictionary,
                 strictAiOnly = false
             )

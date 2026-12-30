@@ -16,6 +16,7 @@ object UserDictionaryCandidateHelper {
     private class CachedIndex(
         val source: List<UserDictWord>,
         val wordsByExactReading: Map<String, List<String>>,
+        val liveWordsByExactReading: Map<String, List<String>>,
         val readingsByWord: Map<String, List<String>>,
         val singleCharUserWords: Set<String>,
         val entriesByFirstChar: Map<Char, List<Pair<String, String>>>
@@ -30,6 +31,7 @@ object UserDictionaryCandidateHelper {
             return current
         }
         val wordsByReading = HashMap<String, MutableList<String>>()
+        val liveWordsByReading = HashMap<String, MutableList<String>>()
         val readingsByWord = HashMap<String, MutableList<String>>()
         val singleCharWords = HashSet<String>()
         val byFirstChar = HashMap<Char, MutableList<Pair<String, String>>>()
@@ -43,6 +45,11 @@ object UserDictionaryCandidateHelper {
             wordsByReading.getOrPut(r) { mutableListOf() }.let { list ->
                 if (w !in list) list += w
             }
+            if (entry.applyToLiveConversion) {
+                liveWordsByReading.getOrPut(r) { mutableListOf() }.let { list ->
+                    if (w !in list) list += w
+                }
+            }
             readingsByWord.getOrPut(w) { mutableListOf() }.let { list ->
                 if (r !in list) list += r
             }
@@ -55,6 +62,7 @@ object UserDictionaryCandidateHelper {
         return CachedIndex(
             source = entries,
             wordsByExactReading = wordsByReading,
+            liveWordsByExactReading = liveWordsByReading,
             readingsByWord = readingsByWord,
             singleCharUserWords = singleCharWords,
             entriesByFirstChar = byFirstChar
@@ -80,6 +88,29 @@ object UserDictionaryCandidateHelper {
         val lookupKey = io.github.miniime.keyboard.data.TsvDictionaryCodec.normalizeReading(preedit)
         if (lookupKey.isEmpty()) return null
         return indexFor(userDictEntries).wordsByExactReading[lookupKey]?.firstOrNull()
+    }
+
+    /**
+     * Resolves an exact-reading User Dictionary match eligible for Live Conversion.
+     * - When [globalEnabled] is true, any registered entry matches.
+     * - When [globalEnabled] is false, ONLY entries with individual [UserDictWord.applyToLiveConversion]
+     *   enabled match (allowing per-word live conversion opt-in while keeping global OFF).
+     */
+    fun findLiveExactMatch(
+        preedit: String,
+        userDictEntries: List<UserDictWord>,
+        globalEnabled: Boolean
+    ): String? {
+        if (userDictEntries.isEmpty()) return null
+        val lookupKey = io.github.miniime.keyboard.data.TsvDictionaryCodec.normalizeReading(preedit)
+        if (lookupKey.isEmpty()) return null
+        val idx = indexFor(userDictEntries)
+        return if (globalEnabled) {
+            idx.liveWordsByExactReading[lookupKey]?.firstOrNull()
+                ?: idx.wordsByExactReading[lookupKey]?.firstOrNull()
+        } else {
+            idx.liveWordsByExactReading[lookupKey]?.firstOrNull()
+        }
     }
 
     /**

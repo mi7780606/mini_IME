@@ -510,7 +510,6 @@ fun ToolbarAndUtilitiesScreen(
     val visibleItems = remember(settings) { settings.visibleToolbarItems() }
     val hiddenItems = remember(settings) { settings.hiddenToolbarItemsList() }
     val row1Preview = visibleItems.take(ToolbarOrderHelper.TOP_ROW_SLOTS)
-    val row2Preview = visibleItems.drop(ToolbarOrderHelper.TOP_ROW_SLOTS).take(7)
 
     val listState = rememberLazyListState()
     var listTopInRoot by remember { mutableFloatStateOf(0f) }
@@ -538,7 +537,7 @@ fun ToolbarAndUtilitiesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "1段目（常時表示・最大6個）",
+                            "ツールバー（常時表示・最大6個）",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -555,32 +554,6 @@ fun ToolbarAndUtilitiesScreen(
                                 Text("表示ボタンなし", style = MaterialTheme.typography.bodySmall)
                             } else {
                                 row1Preview.forEach { action ->
-                                    Icon(
-                                        painter = painterResource(action.iconRes),
-                                        contentDescription = action.label,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (settings.twoRowToolbarEnabled && row2Preview.isNotEmpty()) {
-                            Text(
-                                "2段目（展開時・ピン留め時）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                row2Preview.forEach { action ->
                                     Icon(
                                         painter = painterResource(action.iconRes),
                                         contentDescription = action.label,
@@ -623,7 +596,7 @@ fun ToolbarAndUtilitiesScreen(
                                     )
                                 }
                             }) {
-                                Text("編集キーを1段目へ")
+                                Text("編集キーを先頭へ")
                             }
                             OutlinedButton(onClick = {
                                 onUpdate { s ->
@@ -651,40 +624,11 @@ fun ToolbarAndUtilitiesScreen(
                 }
             }
 
-            item { SectionHeader("2段ツールバー") }
-            item {
-                SwitchSettingRow(
-                    title = "2段ツールバーを有効化",
-                    subtitle = "1段目の展開ボタンから2段目のツール群を開けるようにします",
-                    checked = settings.twoRowToolbarEnabled,
-                    onCheckedChange = { v -> onUpdate { it.copy(twoRowToolbarEnabled = v) } }
-                )
-            }
-            if (settings.twoRowToolbarEnabled) {
-                item {
-                    SwitchSettingRow(
-                        title = "2段目を常に表示（ピン留め）",
-                        subtitle = "ツールバーの2段目を常に開いた状態に固定します",
-                        checked = settings.toolbarPinnedOpen,
-                        onCheckedChange = { v -> onUpdate { it.copy(toolbarPinnedOpen = v) } }
-                    )
-                }
-                if (!settings.toolbarPinnedOpen) {
-                    item {
-                        SwitchSettingRow(
-                            title = "ツールをタップしたら2段目を自動で閉じる",
-                            checked = settings.toolbarAutoCloseAfterTap,
-                            onCheckedChange = { v -> onUpdate { it.copy(toolbarAutoCloseAfterTap = v) } }
-                        )
-                    }
-                }
-            }
-
             item {
                 HorizontalDivider()
                 SectionHeader("表示中のツール（${visibleItems.size}件）")
                 Text(
-                    text = "項目を長押しして上下にドラッグすると順番の移動・間への挿入ができます（上位6個が1段目に表示）",
+                    text = "項目を長押しして上下にドラッグすると順番の移動・間への挿入ができます（上位6個がツールバーに表示）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
@@ -1061,7 +1005,7 @@ private fun ReorderableVisibleToolbarList(
                 ) {
                     HorizontalDivider(modifier = Modifier.weight(1f))
                     Text(
-                        text = "ここから2段目（展開時）",
+                        text = "ここからすべてのツール内（≡ ボタン）",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp)
@@ -1074,7 +1018,7 @@ private fun ReorderableVisibleToolbarList(
 
             val isDragged = draggedIndex == index
             val isRow1 = index < ToolbarOrderHelper.TOP_ROW_SLOTS
-            val slotTag = if (isRow1) "1段目 #${index + 1}" else "2段目 #${index - ToolbarOrderHelper.TOP_ROW_SLOTS + 1}"
+            val slotTag = if (isRow1) "ツールバー #${index + 1}" else "ツール一覧 #${index - ToolbarOrderHelper.TOP_ROW_SLOTS + 1}"
 
             Surface(
                 shape = RoundedCornerShape(12.dp),

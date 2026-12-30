@@ -1625,7 +1625,7 @@ fun UserDictionaryScreen(
                     SwitchSettingRow(
                         title = "ユーザー辞書をライブ変換に反映",
                         subtitle = if (settings.liveConversionEnabled) {
-                            "登録した読み（2文字以上）と完全一致したとき、ライブ変換にも優先反映します"
+                            "オンにすると全登録語をライブ変換に反映します。オフのときも下の単語ごとに個別でオン／オフできます"
                         } else {
                             "※「AI・ライブ変換」でライブ変換をオンにすると利用できます"
                         },
@@ -1668,7 +1668,7 @@ fun UserDictionaryScreen(
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -1677,6 +1677,20 @@ fun UserDictionaryScreen(
                                 "${entry.pos}${if (entry.comment.isNotBlank()) " / ${entry.comment}" else ""}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (entry.reading.length >= 2) {
+                            FilterChip(
+                                selected = entry.applyToLiveConversion,
+                                onClick = {
+                                    val nextLive = !entry.applyToLiveConversion
+                                    scope.launch(Dispatchers.IO) {
+                                        app.database.userDictionaryDao().setApplyToLiveConversion(entry.id, nextLive)
+                                        app.syncUserDictionaryToEngine()
+                                    }
+                                },
+                                label = { Text("ライブ", fontSize = 11.sp) },
+                                modifier = Modifier.padding(end = 2.dp)
                             )
                         }
                         IconButton(onClick = {
@@ -1714,6 +1728,9 @@ fun UserDictionaryScreen(
         }
         var pos by remember(dialogSessionKey, target?.id) { mutableStateOf(target?.pos ?: "名詞") }
         var comment by remember(dialogSessionKey, target?.id) { mutableStateOf(target?.comment.orEmpty()) }
+        var applyToLive by remember(dialogSessionKey, target?.id) {
+            mutableStateOf(target?.applyToLiveConversion ?: false)
+        }
         val quickPosChips = remember {
             listOf("名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "顔文字", "記号", "感動詞", "副詞")
         }
@@ -1771,6 +1788,17 @@ fun UserDictionaryScreen(
                         label = { Text("コメント（任意）") },
                         singleLine = true
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    SwitchSettingRow(
+                        title = "ライブ変換に反映",
+                        subtitle = if (settings.liveConversionUserDictionaryEnabled) {
+                            "全体設定がオンのため現在すべて反映されます（全体オフ時にこの個別設定が使われます）"
+                        } else {
+                            "全体設定がオフでも、この単語（2文字以上の読み）をライブ変換に優先反映します"
+                        },
+                        checked = applyToLive,
+                        onCheckedChange = { applyToLive = it }
+                    )
                 }
             },
             confirmButton = {
@@ -1781,6 +1809,7 @@ fun UserDictionaryScreen(
                         val cleanWord = word.trim()
                         val cleanPos = pos.trim().ifBlank { "名詞" }
                         val cleanComment = comment.trim()
+                        val cleanApplyLive = applyToLive
                         val prevTarget = target
                         val shouldExitAfterSave = isQuickRegisterSession
                         scope.launch(Dispatchers.IO) {
@@ -1792,6 +1821,7 @@ fun UserDictionaryScreen(
                                         word = cleanWord,
                                         pos = cleanPos,
                                         comment = cleanComment,
+                                        applyToLiveConversion = cleanApplyLive,
                                         updatedAt = System.currentTimeMillis()
                                     )
                                 )
@@ -1802,6 +1832,7 @@ fun UserDictionaryScreen(
                                         existing.copy(
                                             pos = cleanPos,
                                             comment = cleanComment,
+                                            applyToLiveConversion = cleanApplyLive,
                                             updatedAt = System.currentTimeMillis()
                                         )
                                     )
@@ -1811,7 +1842,8 @@ fun UserDictionaryScreen(
                                             reading = cleanReading,
                                             word = cleanWord,
                                             pos = cleanPos,
-                                            comment = cleanComment
+                                            comment = cleanComment,
+                                            applyToLiveConversion = cleanApplyLive
                                         )
                                     )
                                 }

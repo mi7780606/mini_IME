@@ -194,9 +194,6 @@ data class ImeSettings(
     val candidateBarSwipeDownDismiss: Boolean = false,
 
     // --- Toolbar & Utilities (all toggleable) ---
-    val twoRowToolbarEnabled: Boolean = false,
-    val toolbarAutoCloseAfterTap: Boolean = true,
-    val toolbarPinnedOpen: Boolean = false,
     val toolbarItems: List<ToolbarActionId> = defaultToolbarItems(),
     val hiddenToolbarItems: Set<ToolbarActionId> = defaultHiddenToolbarItems(),
     val clipboardEnabled: Boolean = true,

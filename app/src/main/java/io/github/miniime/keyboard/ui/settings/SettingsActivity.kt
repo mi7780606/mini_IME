@@ -532,7 +532,7 @@ private fun SettingsHomeScreen(
                         NavMenuRow(
                             icon = Icons.Default.Build,
                             title = "ツールバー・便利機能",
-                            subtitle = "表示ツールの並び替え・2段ツールバー・クリップボード・Web 検索",
+                            subtitle = "表示ツールの並び替え・クリップボード・Web 検索",
                             onClick = { onNavigate("toolbar") }
                         )
                         HorizontalDivider()

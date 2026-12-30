@@ -138,7 +138,8 @@ class MiniImeApplication : Application() {
                 reading = it.reading,
                 word = it.word,
                 pos = it.pos,
-                comment = it.comment
+                comment = it.comment,
+                applyToLiveConversion = it.applyToLiveConversion
             )
         }
         engineManager.syncUserDictionary(entries)

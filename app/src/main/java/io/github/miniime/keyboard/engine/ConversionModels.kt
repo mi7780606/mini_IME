@@ -53,5 +53,6 @@ data class UserDictWord(
     val reading: String,
     val word: String,
     val pos: String = "名詞",
-    val comment: String = ""
+    val comment: String = "",
+    val applyToLiveConversion: Boolean = false
 )

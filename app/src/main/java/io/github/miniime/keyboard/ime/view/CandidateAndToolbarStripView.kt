@@ -50,7 +50,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int)
         fun onAiRowTrackpadStateChanged(active: Boolean) {}
         fun onSwipeDownDismiss()
-        fun onTogglePinToolbar()
     }
 
     var listener: Listener? = null
@@ -61,7 +60,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     private var focusedCandidateIndex: Int = -1
     private var candidatesExpanded: Boolean = false
     private var allToolsOpen: Boolean = false
-    private var secondRowExpanded: Boolean = false
     private var showDedicatedAiRowFlag: Boolean = false
     private var mirrorHiraganaInAiRowFlag: Boolean = false
     private var liveOverriddenByLearningFlag: Boolean = false
@@ -80,11 +78,8 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     private var dragHoverTarget: ToolbarDropTarget? = null
     private var dragHoverTopBarEmpty: Boolean = false
     private val row1SlotViews = LinkedHashMap<ToolbarActionId, ImageView>()
-    private val row2SlotViews = LinkedHashMap<ToolbarActionId, ImageView>()
     private var renderedRow1Tools: List<ToolbarActionId> = emptyList()
-    private var renderedRow2Tools: List<ToolbarActionId> = emptyList()
     private var renderedRow1DragMode: Boolean = false
-    private var renderedRow2FixedWidth: Boolean = false
     private val hitLoc = IntArray(2)
 
     // Reusable pools for candidate strip (zero per-keystroke View / listener allocation)
@@ -121,13 +116,9 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     private val candidateRow: LinearLayout
     private val toolbarRow1: LinearLayout
     private val forgetConfirmBar: LinearLayout
-    private val toolbarRow2Scroll: HorizontalScrollView
-    private val toolbarRow2: LinearLayout
     private val allToolsBtn: ImageView
     private val expandCandidatesBtn: ImageView
     private val dismissZeroQueryBtn: ImageView
-    private val expandRow2Btn: ImageView
-    private val pinBtn: ImageView
 
     private var touchDownX = 0f
     private var touchDownY = 0f
@@ -188,10 +179,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         (row1Container.layoutParams as? LayoutParams)?.let { lp ->
             lp.height = scaledRowDp(if (land) 40f else 50f)
             row1Container.layoutParams = lp
-        }
-        (toolbarRow2Scroll.layoutParams as? LayoutParams)?.let { lp ->
-            lp.height = scaledRowDp(if (land) 36f else 44f)
-            toolbarRow2Scroll.layoutParams = lp
         }
     }
 
@@ -324,42 +311,16 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             listener?.onDismissZeroQueryCandidates()
         }
 
-        expandRow2Btn = makeStripIconButton(R.drawable.ic_ime_expand_more, "2段目ツールバー展開") {
-            secondRowExpanded = !secondRowExpanded
-            render()
-        }
-
-        pinBtn = makeStripIconButton(R.drawable.ic_ime_pin_outline, "ツールバー固定") {
-            listener?.onTogglePinToolbar()
-        }
-
         row1Container.addView(allToolsBtn)
         row1Container.addView(candidateScroll)
         row1Container.addView(toolbarRow1)
         row1Container.addView(forgetConfirmBar)
         row1Container.addView(expandCandidatesBtn)
         row1Container.addView(dismissZeroQueryBtn)
-        row1Container.addView(expandRow2Btn)
-        row1Container.addView(pinBtn)
-
-        toolbarRow2Scroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, scaledRowDp(44f))
-            visibility = GONE
-        }
-        toolbarRow2 = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-            setPadding(dp(6f), dp(2f), dp(6f), dp(4f))
-        }
-        toolbarRow2Scroll.addView(toolbarRow2)
 
         addView(aiRowContainer)
         addView(aiRowDivider)
         addView(row1Container)
-        addView(toolbarRow2Scroll)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -446,18 +407,8 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         staleAiPreviewText = staleAiPreview
         pendingForgetCandidate = pendingForget
 
-        if (newSettings.toolbarPinnedOpen && newSettings.twoRowToolbarEnabled) {
-            secondRowExpanded = true
-        }
         applyOrientationRowHeights()
         render(resetCandidateScroll = listChanged && focusedIndex <= 0)
-    }
-
-    fun collapseAfterActionIfConfigured() {
-        if (settings.toolbarAutoCloseAfterTap && !settings.toolbarPinnedOpen) {
-            secondRowExpanded = false
-            render()
-        }
     }
 
     private fun render(resetCandidateScroll: Boolean = false) {
@@ -498,12 +449,9 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         if (forgetTarget != null) {
             candidateScroll.visibility = GONE
             toolbarRow1.visibility = GONE
-            toolbarRow2Scroll.visibility = GONE
             allToolsBtn.visibility = GONE
             expandCandidatesBtn.visibility = GONE
             dismissZeroQueryBtn.visibility = GONE
-            expandRow2Btn.visibility = GONE
-            pinBtn.visibility = GONE
             forgetConfirmBar.visibility = VISIBLE
             renderForgetConfirmBar(t, forgetTarget)
             return
@@ -531,19 +479,7 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         )
         expandCandidatesBtn.setColorFilter(t.candidateText, PorterDuff.Mode.SRC_IN)
 
-        expandRow2Btn.visibility = if (!showingCandidates && !allToolsOpen && settings.twoRowToolbarEnabled) VISIBLE else GONE
-        expandRow2Btn.setImageResource(if (secondRowExpanded) R.drawable.ic_ime_expand_less else R.drawable.ic_ime_expand_more)
-        expandRow2Btn.setColorFilter(t.keyHintText, PorterDuff.Mode.SRC_IN)
-
-        pinBtn.visibility = if (!showingCandidates && !allToolsOpen && settings.twoRowToolbarEnabled && secondRowExpanded) VISIBLE else GONE
-        pinBtn.setImageResource(if (settings.toolbarPinnedOpen) R.drawable.ic_ime_pin else R.drawable.ic_ime_pin_outline)
-        pinBtn.setColorFilter(
-            if (settings.toolbarPinnedOpen) t.candidateText else t.keyHintText,
-            PorterDuff.Mode.SRC_IN
-        )
-
         if (showingCandidates) {
-            toolbarRow2Scroll.visibility = GONE
             renderCandidates(t, lowerCandidates, resetCandidateScroll)
         } else {
             renderToolbar(t)
@@ -956,9 +892,7 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     }
 
     private fun renderToolbar(t: ResolvedTheme) {
-        val activeTools = settings.visibleToolbarItems()
-        val row1Items = activeTools.take(6)
-        val row2Items = activeTools.drop(6)
+        val row1Items = settings.visibleToolbarItems().take(6)
 
         if (row1Items != renderedRow1Tools || allToolsOpen != renderedRow1DragMode) {
             toolbarRow1.removeAllViews()
@@ -970,23 +904,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             }
             renderedRow1Tools = row1Items
             renderedRow1DragMode = allToolsOpen
-        }
-
-        val showRow2 = !allToolsOpen && settings.twoRowToolbarEnabled && (secondRowExpanded || settings.toolbarPinnedOpen) && row2Items.isNotEmpty()
-        toolbarRow2Scroll.visibility = if (showRow2) VISIBLE else GONE
-        if (showRow2) {
-            val useFixedScroll = row2Items.size > 7
-            if (row2Items != renderedRow2Tools || useFixedScroll != renderedRow2FixedWidth) {
-                toolbarRow2.removeAllViews()
-                row2SlotViews.clear()
-                for (tool in row2Items) {
-                    val btn = createToolbarIconButton(tool, fixedWidth = useFixedScroll, allowLongPressDrag = false)
-                    row2SlotViews[tool] = btn
-                    toolbarRow2.addView(btn)
-                }
-                renderedRow2Tools = row2Items
-                renderedRow2FixedWidth = useFixedScroll
-            }
         }
 
         applyToolbarStylesInPlace(t)
@@ -1003,11 +920,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
 
         for ((tool, btn) in row1SlotViews) {
             styleToolbarIconButton(btn, tool, t, allowLongPressDrag = allToolsOpen)
-        }
-        if (toolbarRow2Scroll.visibility == VISIBLE) {
-            for ((tool, btn) in row2SlotViews) {
-                styleToolbarIconButton(btn, tool, t, allowLongPressDrag = false)
-            }
         }
     }
 
@@ -1100,7 +1012,6 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             }
             setOnClickListener {
                 listener?.onToolbarAction(action)
-                collapseAfterActionIfConfigured()
             }
             if (allowLongPressDrag) {
                 isLongClickable = true

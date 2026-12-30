@@ -2420,4 +2420,93 @@ class AuditFixesVerificationTest {
             scriptSteps.map { it.value }
         )
     }
+
+    @Test
+    fun perWordUserDictionaryLiveToggleAndLegacyTwoRowToolbarJsonCompatibilityWork() {
+        val entries = listOf(
+            UserDictWord(reading = "めーる", word = "user@example.com", applyToLiveConversion = true),
+            UserDictWord(reading = "じゅうしょ", word = "東京都渋谷区1-2-3", applyToLiveConversion = false),
+            UserDictWord(reading = "あいさつ", word = "いつもお世話になっております", applyToLiveConversion = false),
+            UserDictWord(reading = "あいさつ", word = "お疲れ様です！", applyToLiveConversion = true)
+        )
+
+        // When global user-dict live conversion is OFF, ONLY individually opted-in words match
+        assertEquals(
+            "user@example.com",
+            io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findLiveExactMatch(
+                preedit = "めーる",
+                userDictEntries = entries,
+                globalEnabled = false
+            )
+        )
+        assertEquals(
+            null,
+            io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findLiveExactMatch(
+                preedit = "じゅうしょ",
+                userDictEntries = entries,
+                globalEnabled = false
+            )
+        )
+        // Multiple words under the same reading: per-word live-enabled word wins cleanly
+        assertEquals(
+            "お疲れ様です！",
+            io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findLiveExactMatch(
+                preedit = "あいさつ",
+                userDictEntries = entries,
+                globalEnabled = false
+            )
+        )
+
+        // When global user-dict live conversion is ON, all registered words match (with per-word opted-in preferred)
+        assertEquals(
+            "東京都渋谷区1-2-3",
+            io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findLiveExactMatch(
+                preedit = "じゅうしょ",
+                userDictEntries = entries,
+                globalEnabled = true
+            )
+        )
+        assertEquals(
+            "お疲れ様です！",
+            io.github.miniime.keyboard.ime.UserDictionaryCandidateHelper.findLiveExactMatch(
+                preedit = "あいさつ",
+                userDictEntries = entries,
+                globalEnabled = true
+            )
+        )
+
+        // Mirror Enter fallback also honors per-word preferredUserDictValue when global allowUserDictionary is OFF
+        val fallbackPicked = MiniImeService.selectMirrorEnterFallbackCandidate(
+            preedit = "めーる",
+            candidates = listOf(
+                CandidateItem(0, "user@example.com", reading = "めーる", isFromUserDictionary = true),
+                CandidateItem(1, "メール", reading = "めーる")
+            ),
+            allowUserDictionary = false,
+            preferredUserDictValue = "user@example.com"
+        )
+        assertEquals("user@example.com", fallbackPicked?.value)
+
+        // Legacy backup JSON containing removed 2-row toolbar keys & old UserDictionaryEntity without applyToLiveConversion
+        val legacyJson = """
+            {
+              "formatVersion": 4,
+              "settings": {
+                "twoRowToolbarEnabled": true,
+                "toolbarPinnedOpen": true,
+                "toolbarAutoCloseAfterTap": false,
+                "liveConversionUserDictionaryEnabled": false
+              },
+              "userDictionary": [
+                { "reading": "てすと", "word": "TEST_OLD" },
+                { "reading": "めーる", "word": "user@example.com", "applyToLiveConversion": true }
+              ]
+            }
+        """.trimIndent()
+        val codec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val decoded = codec.decodeFromString<MiniImeBackupPayload>(legacyJson)
+        assertEquals(2, decoded.userDictionary.size)
+        assertFalse(decoded.userDictionary[0].applyToLiveConversion)
+        assertTrue(decoded.userDictionary[1].applyToLiveConversion)
+    }
 }

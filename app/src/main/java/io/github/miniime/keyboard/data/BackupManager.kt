@@ -137,6 +137,8 @@ class BackupManager(
                     val existing = dictDao.findExact(r, w)
                     if (existing == null) {
                         dictDao.insert(entry.copy(id = 0L, reading = r, word = w))
+                    } else if (!existing.applyToLiveConversion && entry.applyToLiveConversion) {
+                        dictDao.setApplyToLiveConversion(existing.id, true)
                     }
                 }
             }

@@ -56,6 +56,7 @@ data class UserDictionaryEntity(
     val word: String,
     val pos: String = "名詞",
     val comment: String = "",
+    val applyToLiveConversion: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -196,6 +197,13 @@ interface UserDictionaryDao {
     @Update
     suspend fun update(entry: UserDictionaryEntity)
 
+    @Query("UPDATE user_dictionary SET applyToLiveConversion = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setApplyToLiveConversion(
+        id: Long,
+        enabled: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     @Query("DELETE FROM user_dictionary WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -324,7 +332,7 @@ interface LearnedConversionDao {
         LearnedConversionEntity::class,
         SuppressedCandidateEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class MiniImeDatabase : RoomDatabase() {
@@ -390,6 +398,14 @@ abstract class MiniImeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `user_dictionary` ADD COLUMN `applyToLiveConversion` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): MiniImeDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -397,7 +413,7 @@ abstract class MiniImeDatabase : RoomDatabase() {
                     MiniImeDatabase::class.java,
                     "mini_ime.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }
