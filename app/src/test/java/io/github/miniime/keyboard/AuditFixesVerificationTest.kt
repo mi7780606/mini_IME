@@ -791,8 +791,17 @@ class AuditFixesVerificationTest {
         assertEquals("Y", stripped)
         assertFalse(Character.isLowSurrogate(stripped.first()))
 
-        // P-03: Default AI threads optimized to 2 for mobile big.LITTLE cores
-        assertEquals(2, ImeSettings().aiThreads)
+        // Verify updated public-release default settings
+        val defaults = ImeSettings()
+        assertTrue(defaults.jaFlickOnly)
+        assertEquals(23f, defaults.flickSensitivityDp, 0.001f)
+        assertFalse(defaults.englishAutoCapitalize)
+        assertEquals(3, defaults.aiThreads)
+        assertFalse(defaults.spacebarTrackpadHorizontal)
+        assertFalse(defaults.backspaceSwipeDeleteWord)
+        assertEquals(0xFF3B82F6L, defaults.flickIndicatorColorArgb)
+        assertEquals(0.50f, defaults.flickIndicatorLengthRatio, 0.001f)
+        assertFalse(defaults.showCharKeyPopup)
     }
 
     @Test
