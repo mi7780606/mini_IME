@@ -306,8 +306,9 @@ object JapaneseEnglishCandidateHelper {
     fun normalizeLoanReading(input: String): String {
         if (input.isEmpty()) return ""
         val n = input.length
-        // Fast scan: if no Katakana, no trigger chars, and no trailing chōon to strip, return input zero-alloc
-        var needsWork = n >= 3 && input[n - 1] == 'ー'
+        // Fast scan: if no Katakana, no trigger chars, and no trailing chōon to strip (only for >= 4 chars so
+        // 3-char loanwords like へりー/はりー/ありー/そりー never collapse into 2-char native words へり/はり/あり/そり)
+        var needsWork = n >= 4 && input[n - 1] == 'ー'
         if (!needsWork) {
             for (i in 0 until n) {
                 val ch = input[i]
@@ -386,7 +387,7 @@ object JapaneseEnglishCandidateHelper {
                 }
             }
         }
-        if (sb.length >= 3 && sb[sb.length - 1] == 'ー') {
+        if (sb.length >= 4 && sb[sb.length - 1] == 'ー') {
             sb.setLength(sb.length - 1)
         }
         return sb.toString()
@@ -848,8 +849,9 @@ object JapaneseEnglishCandidateHelper {
             }
         }
 
-        // 4b. Loose Katakana variant fallback (strips internal ー/っ and collapses digraph variants, e.g. こんぴゅた -> computer)
-        if (!hasDirectLoanwordMatch && suggestions.size < maxInjected && normalizedPreedit.length >= 4) {
+        // 4b. Loose Katakana variant fallback (strips internal ー/っ and collapses digraph variants, e.g. こんぴゅた -> computer).
+        //     Restricted to Katakana/loanword contexts so ordinary Japanese words never collide with loose loanword keys.
+        if (!hasDirectLoanwordMatch && loanwordContext && suggestions.size < maxInjected && normalizedPreedit.length >= 4) {
             val looseKey = normalizeLooseLoanKey(getNormKey())
             if (looseKey.length >= 3) {
                 index.looseMap[looseKey]?.let { matches ->

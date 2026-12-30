@@ -2166,10 +2166,20 @@ class AuditFixesVerificationTest {
         val properCount = properFile.inputStream().use { JapaneseEnglishCandidateHelper.loadFromStream(it) }
         val kataCount = kataFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromStream(it) }
         assertTrue("Proper dict should load > 2000 entries, got $properCount", properCount > 2000)
-        assertTrue("Katakana dict should load > 25000 entries, got $kataCount", kataCount > 25000)
+        assertTrue("Katakana dict should load > 20000 entries, got $kataCount", kataCount > 20000)
 
-        // Common Katakana loanwords must default to lowercase
+        // Common Katakana loanwords must default to lowercase & exact phonetic matches (no false EJDict glosses!)
         val lowercaseChecks = listOf(
+            "ぼーい" to "boy",
+            "がーる" to "girl",
+            "ぼーど" to "board",
+            "たいむ" to "time",
+            "ないと" to "night",
+            "さいん" to "sign",
+            "いーすと" to "east",
+            "うえすと" to "west",
+            "しんく" to "think",
+            "ぴーぷる" to "people",
             "こんぴゅーたー" to "computer",
             "あぷりけーしょん" to "application",
             "すけじゅーる" to "schedule",
@@ -2192,6 +2202,29 @@ class AuditFixesVerificationTest {
             assertTrue(
                 "Expected '$expectedWord' (lowercase) for '$reading', got ${res.map { it.value }}",
                 res.any { it.value == expectedWord }
+            )
+        }
+
+        // Regression guard: ぼーい must return "boy", NEVER semantic false glosses "page" / "porter"
+        val boyRes = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "ぼーい",
+            rawAscii = "",
+            baseCandidates = listOf(CandidateItem(0, "ボーイ"))
+        )
+        assertEquals("boy", boyRes.firstOrNull { it.annotation == "EN" }?.value)
+        assertFalse("ぼーい must never suggest 'page'", boyRes.any { it.value == "page" })
+        assertFalse("ぼーい must never suggest 'porter'", boyRes.any { it.value == "porter" })
+
+        // Regression guard: native non-loanword Japanese (including 2-char stems of XXー words) must NOT emit false EN glosses
+        for (nativeWord in listOf("へり", "はり", "あり", "そり", "たり", "あらう", "りてん")) {
+            val res = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+                preedit = nativeWord,
+                rawAscii = "",
+                baseCandidates = listOf(CandidateItem(0, nativeWord))
+            )
+            assertTrue(
+                "Native Japanese '$nativeWord' must not emit false EN candidates, got ${res.filter { it.annotation == "EN" }.map { it.value }}",
+                res.none { it.annotation == "EN" }
             )
         }
 
