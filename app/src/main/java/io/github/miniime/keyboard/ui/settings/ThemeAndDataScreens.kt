@@ -91,6 +91,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -585,8 +587,8 @@ fun ThemeCustomizationScreen(
             item { HorizontalDivider(); SectionHeader("キーの視覚効果") }
             item {
                 SwitchSettingRow(
-                    title = "12キーにフリック文字ヒント（いうえお等）を表示",
-                    subtitle = "オフにするとキー上に代表文字だけを表示するすっきりした見た目になります",
+                    title = "12キーの上下左右にフリック文字ヒントを表示",
+                    subtitle = "キーの中央文字のまわりにフリック方向の文字（い・う・え・お等）を配置します",
                     checked = settings.show12KeyFlickHints,
                     onCheckedChange = { v -> onUpdate { it.copy(show12KeyFlickHints = v) } }
                 )
@@ -1059,7 +1061,11 @@ private fun PreviewKeyRow(
                     else -> Text(
                         text = label,
                         color = fg,
-                        fontSize = 10.sp,
+                        style = TextStyle(
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1098,11 +1104,11 @@ private fun VisualThemeThumbnailCard(
         )
     ) {
         Column {
-            // Mini visual keyboard canvas
+            // Mini visual keyboard canvas (full 4-row 12-key layout with crisp non-clipped labels & icons)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(78.dp)
+                    .height(98.dp)
                     .background(
                         if (preview.frostedGlassEnabled) {
                             Brush.linearGradient(listOf(Color(0xFF6366F1), Color(0xFF14B8A6), Color(0xFFF43F5E)))
@@ -1127,9 +1133,27 @@ private fun VisualThemeThumbnailCard(
                             if (currentThumbBg != null) Color.Black.copy(alpha = preview.backgroundImageDimAlpha)
                             else Color(preview.keyboardBg)
                         )
-                        .padding(6.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val miniTextStyle = remember {
+                        TextStyle(
+                            fontSize = 8.5.sp,
+                            lineHeight = 10.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    }
+                    val miniSmallTextStyle = remember {
+                        TextStyle(
+                            fontSize = 7.sp,
+                            lineHeight = 9.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    }
+                    val keyShape = RoundedCornerShape(3.dp)
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(2.5.dp)
+                    ) {
                         // Mini top strip
                         Box(
                             modifier = Modifier
@@ -1138,89 +1162,117 @@ private fun VisualThemeThumbnailCard(
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(Color(preview.candidateBarBg))
                         )
-                        // Mini row 1
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            listOf("↶", "あ", "か", "さ", "⌫").forEachIndexed { idx, ch ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(14.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(
-                                            if (keyBorders) Color(if (idx == 0 || idx == 4) preview.specialKeyBg else preview.keyBg)
-                                            else Color.Transparent
-                                        )
-                                        .then(
-                                            if (keyBorders) Modifier.border(0.5.dp, Color(preview.keyBorder), RoundedCornerShape(3.dp))
-                                            else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = ch,
-                                        fontSize = 7.sp,
-                                        color = Color(if (idx == 0 || idx == 4) preview.keyHintText else preview.keyText)
-                                    )
+                        // Mini rows 1..3
+                        val rows = remember {
+                            listOf(
+                                listOf("↶", "あ", "か", "さ", "⌫"),
+                                listOf("◀", "た", "な", "は", "▶"),
+                                listOf("123", "ま", "や", "ら", "⎵")
+                            )
+                        }
+                        rows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                            ) {
+                                rowItems.forEachIndexed { idx, ch ->
+                                    val isSpecial = idx == 0 || idx == 4
+                                    val fg = Color(if (isSpecial && !keyBorders) preview.keyHintText else preview.keyText)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize()
+                                            .clip(keyShape)
+                                            .background(
+                                                if (keyBorders) Color(if (isSpecial) preview.specialKeyBg else preview.keyBg)
+                                                else Color.Transparent
+                                            )
+                                            .then(
+                                                if (keyBorders) Modifier.border(0.5.dp, Color(preview.keyBorder), keyShape)
+                                                else Modifier
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when (ch) {
+                                            "↶" -> Icon(painterResource(R.drawable.ic_ime_undo), null, tint = fg, modifier = Modifier.size(9.dp))
+                                            "⌫" -> Icon(painterResource(R.drawable.ic_ime_backspace), null, tint = fg, modifier = Modifier.size(9.dp))
+                                            "◀" -> Icon(painterResource(R.drawable.ic_ime_triangle_left), null, tint = fg, modifier = Modifier.size(8.dp))
+                                            "▶" -> Icon(painterResource(R.drawable.ic_ime_triangle_right), null, tint = fg, modifier = Modifier.size(8.dp))
+                                            "⎵" -> Icon(painterResource(R.drawable.ic_ime_spacebar), null, tint = fg, modifier = Modifier.size(10.dp))
+                                            else -> Text(
+                                                text = ch,
+                                                style = if (ch.length > 1) miniSmallTextStyle else miniTextStyle,
+                                                color = fg,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                        // Mini row 2
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            listOf("◀", "た", "な", "は", "▶").forEachIndexed { idx, ch ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(14.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(
-                                            if (keyBorders) Color(if (idx == 0 || idx == 4) preview.specialKeyBg else preview.keyBg)
-                                            else Color.Transparent
-                                        )
-                                        .then(
-                                            if (keyBorders) Modifier.border(0.5.dp, Color(preview.keyBorder), RoundedCornerShape(3.dp))
-                                            else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = ch,
-                                        fontSize = 7.sp,
-                                        color = Color(if (idx == 0 || idx == 4) preview.keyHintText else preview.keyText)
-                                    )
-                                }
-                            }
-                        }
-                        // Mini bottom row with あa pill & accent Enter pill
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        // Mini row 4: あa pill | ゛゜ | わ | 、。 | Enter accent pill
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                        ) {
+                            val pillShape = RoundedCornerShape(if (keyBorders) 3.dp else 9.dp)
                             Box(
                                 modifier = Modifier
-                                    .weight(1.1f)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(if (keyBorders) 3.dp else 7.dp))
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(pillShape)
                                     .background(Color(preview.pillSpecialKeyBg)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("あa", fontSize = 6.5.sp, color = Color(preview.keyText))
+                                Text(
+                                    text = "あa",
+                                    style = miniSmallTextStyle,
+                                    color = Color(preview.keyText),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            listOf("゛゜", "わ", "、。").forEach { ch ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clip(keyShape)
+                                        .background(if (keyBorders) Color(preview.keyBg) else Color.Transparent)
+                                        .then(
+                                            if (keyBorders) Modifier.border(0.5.dp, Color(preview.keyBorder), keyShape)
+                                            else Modifier
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = ch,
+                                        style = if (ch.length > 1) miniSmallTextStyle else miniTextStyle,
+                                        color = Color(preview.keyText),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                             Box(
                                 modifier = Modifier
-                                    .weight(2.7f)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(if (keyBorders) Color(preview.keyBg) else Color.Transparent),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("゛゜  わ  、。", fontSize = 6.5.sp, color = Color(preview.keyText))
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1.2f)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(if (keyBorders) 3.dp else 7.dp))
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(pillShape)
                                     .background(Color(preview.accentKeyBg)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("↵", fontSize = 7.sp, color = Color(preview.accentKeyText))
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_ime_enter),
+                                    contentDescription = null,
+                                    tint = Color(preview.accentKeyText),
+                                    modifier = Modifier.size(9.dp)
+                                )
                             }
                         }
                     }

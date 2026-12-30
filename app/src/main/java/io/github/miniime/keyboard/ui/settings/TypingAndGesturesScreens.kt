@@ -1618,26 +1618,47 @@ private fun FlickSensitivityTestPad(
                     )
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = if (isTouching) group.charFor(activeDirection) else "あ",
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isTouching && activeDirection != FlickDirection.CENTER) {
-                                    primaryColor
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            Text(
-                                text = "いうえお",
-                                fontSize = 9.sp,
-                                color = onSurfaceVariantColor
-                            )
-                        }
+                        // Directional flick hints positioned around center (top/bottom/left/right)
+                        Text(
+                            text = "う",
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            color = if (isTouching && activeDirection == FlickDirection.UP) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp)
+                        )
+                        Text(
+                            text = "お",
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            color = if (isTouching && activeDirection == FlickDirection.DOWN) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                        )
+                        Text(
+                            text = "い",
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            color = if (isTouching && activeDirection == FlickDirection.LEFT) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 7.dp)
+                        )
+                        Text(
+                            text = "え",
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            color = if (isTouching && activeDirection == FlickDirection.RIGHT) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 7.dp)
+                        )
+                        Text(
+                            text = if (isTouching) group.charFor(activeDirection) else "あ",
+                            fontSize = 20.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isTouching && activeDirection != FlickDirection.CENTER) {
+                                primaryColor
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.align(Alignment.Center)
+                        )
 
                         // Active flick edge bar directly on the key
                         if (isTouching && activeDirection != FlickDirection.CENTER) {

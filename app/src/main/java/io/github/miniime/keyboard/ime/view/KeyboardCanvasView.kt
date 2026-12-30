@@ -552,10 +552,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         } else {
                             textColor
                         }
+                        val showCrossFlickHints = key.action is KeyAction.Flick12Key && settings.show12KeyFlickHints
                         labelPaint.textSize = when {
                             key.label.length >= 3 -> specialLabelSp * 0.92f
                             isSingleCharSpecial && key.rowHeight < 0.95f -> dp(18.5f) * settings.keyFontScale
                             key.style == KeyStyle.SPECIAL || key.style == KeyStyle.SPACEBAR -> specialLabelSp
+                            showCrossFlickHints -> {
+                                val fitScale = (rect.height() / dp(52f)).coerceIn(0.68f, 1.0f)
+                                (baseLabelSp * 0.84f * fitScale).coerceAtMost(rect.height() * 0.36f)
+                            }
                             else -> baseLabelSp
                         }
                         val maxLabelW = (rect.width() - dp(8f)).coerceAtLeast(dp(12f))
@@ -566,23 +571,18 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         }
                         val cx = rect.centerX()
                         val cy = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
-                        val labelOffsetY = if (!key.subLabel.isNullOrEmpty() && key.action is KeyAction.Flick12Key) {
-                            -dp(4f)
-                        } else {
-                            0f
-                        }
-                        canvas.drawText(drawText, cx, cy + labelOffsetY, labelPaint)
+                        canvas.drawText(drawText, cx, cy, labelPaint)
                     }
                 }
             }
 
-            val sub = key.subLabel
-            if (!sub.isNullOrEmpty()) {
-                subLabelPaint.color = t.keyHintText
-                subLabelPaint.textSize = subLabelSp
-                if (key.action is KeyAction.Flick12Key) {
-                    canvas.drawText(sub, rect.centerX(), rect.bottom - dp(5f), subLabelPaint)
-                } else {
+            if (key.specialVisual == KeySpecialVisual.NONE && key.action is KeyAction.Flick12Key && settings.show12KeyFlickHints) {
+                drawFlick12CrossHints(canvas, rect, key.action.groupIndex, t.keyHintText)
+            } else {
+                val sub = key.subLabel
+                if (!sub.isNullOrEmpty() && key.action !is KeyAction.Flick12Key) {
+                    subLabelPaint.color = t.keyHintText
+                    subLabelPaint.textSize = subLabelSp
                     canvas.drawText(sub, rect.right - dp(7f), rect.top + dp(11f), subLabelPaint)
                 }
             }
@@ -722,6 +722,36 @@ class KeyboardCanvasView(context: Context) : View(context) {
         subLabelPaint.textSize = dp(9.5f) * settings.keyFontScale * fitScale
         val botY = (rect.centerY() + dp(13.5f) * fitScale).coerceAtMost(rect.bottom - dp(3f))
         canvas.drawText("大⇔小", rect.centerX(), botY, subLabelPaint)
+    }
+
+    /**
+     * Draws 12-key directional flick hints around the center character in their actual flick
+     * directions (left = い, up = う, right = え, down = お), skipping empty directions (e.g. わ down).
+     */
+    private fun drawFlick12CrossHints(canvas: Canvas, rect: RectF, groupIndex: Int, hintColor: Int) {
+        val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val fitScale = (rect.height() / dp(52f)).coerceIn(0.68f, 1.0f)
+        val hintSize = (dp(9.5f) * settings.keyFontScale * fitScale).coerceAtMost(rect.height() * 0.21f)
+        subLabelPaint.color = ThemeResolver.applyAlpha(hintColor, 0.82f)
+        subLabelPaint.textSize = hintSize
+        val subShift = -(subLabelPaint.descent() + subLabelPaint.ascent()) / 2f
+        val spreadX = (rect.width() * 0.34f).coerceIn(dp(14f) * fitScale, dp(26f) * settings.keyFontScale)
+        val spreadY = (rect.height() * 0.33f).coerceAtMost((rect.height() / 2f - hintSize * 0.58f).coerceAtLeast(dp(8f)))
+
+        if (group.up.isNotEmpty()) {
+            canvas.drawText(group.up, cx, cy - spreadY + subShift, subLabelPaint)
+        }
+        if (group.down.isNotEmpty()) {
+            canvas.drawText(group.down, cx, cy + spreadY + subShift, subLabelPaint)
+        }
+        if (group.left.isNotEmpty()) {
+            canvas.drawText(group.left, cx - spreadX, cy + subShift, subLabelPaint)
+        }
+        if (group.right.isNotEmpty()) {
+            canvas.drawText(group.right, cx + spreadX, cy + subShift, subLabelPaint)
+        }
     }
 
     private fun drawPunctuationCross(canvas: Canvas, rect: RectF, primaryColor: Int, hintColor: Int) {
