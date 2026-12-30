@@ -107,6 +107,42 @@ class KeyboardCanvasView(context: Context) : View(context) {
     private val activePointerByKey = HashMap<KeySpec, ActivePointer>(4)
 
     companion object {
+        const val MIN_HEIGHT_SCALE_UI = 0.80f
+        const val MAX_HEIGHT_SCALE_UI = 1.30f
+
+        fun computeKeyboardHeightPx(
+            rowCount: Int,
+            heightScale: Float,
+            isLandscape: Boolean,
+            density: Float,
+            screenHeightPx: Int
+        ): Int {
+            val safeDensity = density.coerceAtLeast(1f)
+            val baseRowHeightDp = if (isLandscape) 42f else 58f
+            val rawHeight = (baseRowHeightDp * safeDensity * rowCount.coerceAtLeast(4) * heightScale + 8f * safeDensity).roundToInt()
+            return if (isLandscape) {
+                val maxLandHeight = (screenHeightPx * 0.48f).roundToInt().coerceAtLeast((140f * safeDensity).roundToInt())
+                rawHeight.coerceAtMost(maxLandHeight)
+            } else {
+                rawHeight
+            }
+        }
+
+        fun computeHeightScaleFromDragDelta(
+            currentScale: Float,
+            dragDyPx: Float,
+            rowCount: Int,
+            isLandscape: Boolean,
+            density: Float
+        ): Float {
+            val safeDensity = density.coerceAtLeast(1f)
+            val baseRowHeightDp = if (isLandscape) 42f else 58f
+            val pxPerUnitScale = baseRowHeightDp * safeDensity * rowCount.coerceAtLeast(4)
+            if (pxPerUnitScale <= 1f) return currentScale.coerceIn(MIN_HEIGHT_SCALE_UI, MAX_HEIGHT_SCALE_UI)
+            // Dragging UP (negative dy) increases keyboard height; dragging DOWN (positive dy) decreases it
+            return (currentScale - dragDyPx / pxPerUnitScale).coerceIn(MIN_HEIGHT_SCALE_UI, MAX_HEIGHT_SCALE_UI)
+        }
+
         private val bgDecodeExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "miniime-bg-decode").apply {
                 priority = Thread.NORM_PRIORITY - 1
@@ -329,14 +365,13 @@ class KeyboardCanvasView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val baseRowHeightDp = if (isLandscape) 42f else 58f
-        val rawHeight = (dp(baseRowHeightDp) * grid.rowCount.coerceAtLeast(4) * settings.keyboardHeightScale + dp(8f)).roundToInt()
-        val desiredHeight = if (isLandscape) {
-            val maxLandHeight = (resources.displayMetrics.heightPixels * 0.48f).roundToInt().coerceAtLeast(dp(140f).roundToInt())
-            rawHeight.coerceAtMost(maxLandHeight)
-        } else {
-            rawHeight
-        }
+        val desiredHeight = computeKeyboardHeightPx(
+            rowCount = grid.rowCount,
+            heightScale = settings.keyboardHeightScale,
+            isLandscape = isLandscape,
+            density = resources.displayMetrics.density,
+            screenHeightPx = resources.displayMetrics.heightPixels
+        )
         setMeasuredDimension(width, desiredHeight)
     }
 

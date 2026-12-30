@@ -2,7 +2,10 @@ package io.github.miniime.keyboard.ui.settings
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,7 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,10 +81,16 @@ import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
 import io.github.miniime.keyboard.data.SearchEnginePreset
 import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
+import io.github.miniime.keyboard.data.TouchCalibrationProfile
 import io.github.miniime.keyboard.data.TouchCalibrationStore
+import io.github.miniime.keyboard.engine.FlickAndRomajiTables
+import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.ime.TouchFlickPhysics
+import io.github.miniime.keyboard.ime.TouchSample
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,6 +103,9 @@ fun TypingSettingsScreen(
 ) {
     val context = LocalContext.current
     val calProfile by calibrationStore.profileFlow.collectAsState()
+    var liveFlickSensitivityDp by remember(settings.flickSensitivityDp) {
+        mutableFloatStateOf(settings.flickSensitivityDp)
+    }
     val anyTypoAssistEnabled = settings.spatialTypoCorrectionEnabled ||
         settings.liftoffDriftFilterEnabled ||
         settings.autoFlickAngleCalibrationEnabled ||
@@ -159,7 +177,21 @@ fun TypingSettingsScreen(
                     value = settings.flickSensitivityDp,
                     valueRange = 12f..40f,
                     formatLabel = { "${it.roundToInt()} dp" },
-                    onValueChange = { v -> onUpdate { it.copy(flickSensitivityDp = v) } }
+                    onLiveValueChange = { liveFlickSensitivityDp = it },
+                    onValueChange = { v ->
+                        liveFlickSensitivityDp = v
+                        onUpdate { it.copy(flickSensitivityDp = v) }
+                    }
+                )
+            }
+            item {
+                FlickSensitivityTestPad(
+                    sensitivityDp = liveFlickSensitivityDp,
+                    settings = settings,
+                    calibrationProfile = calProfile,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
             item {
@@ -1329,5 +1361,444 @@ private fun EnBottomCustomKeysCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FlickSensitivityTestPad(
+    sensitivityDp: Float,
+    settings: ImeSettings,
+    calibrationProfile: TouchCalibrationProfile,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val group = remember { FlickAndRomajiTables.twelveKeyGroups[0] } // あ / い / う / え / お
+
+    var isTouching by remember { mutableStateOf(false) }
+    var downPos by remember { mutableStateOf<Offset?>(null) }
+    var currentPos by remember { mutableStateOf<Offset?>(null) }
+    var activeDirection by remember { mutableStateOf(FlickDirection.CENTER) }
+    var lastConfirmedDirection by remember { mutableStateOf<FlickDirection?>(null) }
+    var lastDistanceDp by remember { mutableFloatStateOf(0f) }
+    var recentChars by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val latestSensitivityDp by rememberUpdatedState(sensitivityDp)
+    val latestLiftoffEnabled by rememberUpdatedState(settings.liftoffDriftFilterEnabled)
+    val latestAngleCalEnabled by rememberUpdatedState(settings.autoFlickAngleCalibrationEnabled)
+    val latestCalProfile by rememberUpdatedState(calibrationProfile)
+
+    val displayedDir = if (isTouching) activeDirection else lastConfirmedDirection
+    val isFlickTriggered = displayedDir != null && displayedDir != FlickDirection.CENTER
+    val displayedChar = displayedDir?.let { group.charFor(it) } ?: "あ"
+    val directionLabel = when (displayedDir) {
+        null -> "「あ」キーを触って試せます"
+        FlickDirection.CENTER -> "判定：あ（タップ）"
+        FlickDirection.LEFT -> "判定：い（左フリック発動）"
+        FlickDirection.UP -> "判定：う（上フリック発動）"
+        FlickDirection.RIGHT -> "判定：え（右フリック発動）"
+        FlickDirection.DOWN -> "判定：お（下フリック発動）"
+    }
+    val stateBadge = when {
+        isTouching && isFlickTriggered -> "フリック発動"
+        isTouching -> "タップ範囲"
+        displayedDir != null -> "確定"
+        else -> "待機中"
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val edgeBarColor = if (settings.flickIndicatorColorArgb != 0L) {
+        Color(settings.flickIndicatorColorArgb.toInt())
+    } else {
+        primaryColor
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 2.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isFlickTriggered) primaryColor.copy(alpha = 0.65f) else outlineColor.copy(alpha = 0.28f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top live detection readout
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            when {
+                                isFlickTriggered -> primaryColor
+                                displayedDir != null -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> surfaceVariantColor
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = displayedChar,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            isFlickTriggered -> onPrimaryColor
+                            displayedDir != null -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> onSurfaceVariantColor
+                        }
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = directionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isFlickTriggered) primaryColor else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "$stateBadge ・ 移動 ${String.format(Locale.US, "%.1f", lastDistanceDp)} dp / 発動 ${sensitivityDp.roundToInt()} dp",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onSurfaceVariantColor
+                    )
+                }
+            }
+
+            // Interactive single-key test arena (consumes vertical drag so LazyColumn never scrolls during test!)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val downTimeMs = down.uptimeMillis
+                            val startPos = down.position
+                            downPos = startPos
+                            currentPos = startPos
+                            isTouching = true
+                            activeDirection = FlickDirection.CENTER
+                            lastDistanceDp = 0f
+
+                            var curDir = FlickDirection.CENTER
+                            val samples = ArrayList<TouchSample>(8)
+                            samples.add(TouchSample(startPos.x, startPos.y, downTimeMs))
+
+                            val angleComp = TouchFlickPhysics.effectiveFlickAngleDeg(
+                                calibration = latestCalProfile.twelveKey[0],
+                                autoAngleEnabled = latestAngleCalEnabled
+                            )
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                val threshold = latestSensitivityDp
+                                if (!change.pressed) {
+                                    change.consume()
+                                    val (effX, effY) = if (latestLiftoffEnabled) {
+                                        TouchFlickPhysics.filterLiftoffPoint(
+                                            downX = startPos.x,
+                                            downY = startPos.y,
+                                            downTimeMs = downTimeMs,
+                                            upX = change.position.x,
+                                            upY = change.position.y,
+                                            upTimeMs = change.uptimeMillis,
+                                            recentSamples = samples,
+                                            baseThresholdDp = threshold,
+                                            density = density.density
+                                        )
+                                    } else {
+                                        change.position.x to change.position.y
+                                    }
+                                    val dx = effX - startPos.x
+                                    val dy = effY - startPos.y
+                                    val distDp = hypot(dx.toDouble(), dy.toDouble()).toFloat() / density.density.coerceAtLeast(1f)
+                                    val finalDir = TouchFlickPhysics.evaluateFlickDirection(
+                                        dxPx = dx,
+                                        dyPx = dy,
+                                        elapsedMs = (change.uptimeMillis - downTimeMs).coerceAtLeast(1L),
+                                        currentDirection = curDir,
+                                        baseThresholdDp = threshold,
+                                        density = density.density,
+                                        groupIndex = 0,
+                                        angleCompensationDeg = angleComp
+                                    )
+                                    activeDirection = finalDir
+                                    lastConfirmedDirection = finalDir
+                                    lastDistanceDp = distDp
+                                    isTouching = false
+                                    downPos = null
+                                    currentPos = null
+                                    recentChars = (recentChars + group.charFor(finalDir)).takeLast(8)
+                                    break
+                                } else {
+                                    change.consume()
+                                    if (samples.size >= 8) samples.removeAt(0)
+                                    samples.add(TouchSample(change.position.x, change.position.y, change.uptimeMillis))
+                                    currentPos = change.position
+                                    val dx = change.position.x - startPos.x
+                                    val dy = change.position.y - startPos.y
+                                    lastDistanceDp = hypot(dx.toDouble(), dy.toDouble()).toFloat() / density.density.coerceAtLeast(1f)
+                                    val nextDir = TouchFlickPhysics.evaluateFlickDirection(
+                                        dxPx = dx,
+                                        dyPx = dy,
+                                        elapsedMs = (change.uptimeMillis - downTimeMs).coerceAtLeast(1L),
+                                        currentDirection = curDir,
+                                        baseThresholdDp = threshold,
+                                        density = density.density,
+                                        groupIndex = 0,
+                                        angleCompensationDeg = angleComp
+                                    )
+                                    if (nextDir != curDir) {
+                                        curDir = nextDir
+                                        activeDirection = nextDir
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                // Directional reference badges around the key
+                FlickDirectionGuideChip(
+                    label = "↑ う",
+                    active = displayedDir == FlickDirection.UP,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                )
+                FlickDirectionGuideChip(
+                    label = "↓ お",
+                    active = displayedDir == FlickDirection.DOWN,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+                )
+                FlickDirectionGuideChip(
+                    label = "← い",
+                    active = displayedDir == FlickDirection.LEFT,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
+                )
+                FlickDirectionGuideChip(
+                    label = "え →",
+                    active = displayedDir == FlickDirection.RIGHT,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)
+                )
+
+                // Real-sized single 12-key button ("あ") matching actual 58dp key height
+                Surface(
+                    modifier = Modifier.size(width = 78.dp, height = 58.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isTouching) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    shadowElevation = if (isTouching) 1.dp else 3.dp,
+                    border = BorderStroke(
+                        width = if (isTouching) 1.5.dp else 1.dp,
+                        color = if (isTouching) primaryColor else outlineColor.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (isTouching) group.charFor(activeDirection) else "あ",
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isTouching && activeDirection != FlickDirection.CENTER) {
+                                    primaryColor
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = "いうえお",
+                                fontSize = 9.sp,
+                                color = onSurfaceVariantColor
+                            )
+                        }
+
+                        // Active flick edge bar directly on the key
+                        if (isTouching && activeDirection != FlickDirection.CENTER) {
+                            when (activeDirection) {
+                                FlickDirection.LEFT -> Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 4.dp)
+                                        .width(4.dp)
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .background(edgeBarColor)
+                                )
+                                FlickDirection.RIGHT -> Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 4.dp)
+                                        .width(4.dp)
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .background(edgeBarColor)
+                                )
+                                FlickDirection.UP -> Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 4.dp)
+                                        .width(42.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(edgeBarColor)
+                                )
+                                FlickDirection.DOWN -> Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 4.dp)
+                                        .width(42.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(edgeBarColor)
+                                )
+                                FlickDirection.CENTER -> Unit
+                            }
+                        }
+                    }
+                }
+
+                // Visual threshold ring & live drag vector overlay
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val thresholdPx = sensitivityDp * density.density
+                    val dashed = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    val activeDown = downPos
+                    val activeCur = currentPos
+
+                    if (isTouching && activeDown != null && activeCur != null) {
+                        val triggered = activeDirection != FlickDirection.CENTER
+                        // Fill tap-zone circle
+                        drawCircle(
+                            color = (if (triggered) primaryColor else outlineColor).copy(alpha = 0.10f),
+                            radius = thresholdPx,
+                            center = activeDown
+                        )
+                        // Threshold boundary ring
+                        drawCircle(
+                            color = if (triggered) primaryColor else outlineColor.copy(alpha = 0.75f),
+                            radius = thresholdPx,
+                            center = activeDown,
+                            style = Stroke(
+                                width = if (triggered) 2.5.dp.toPx() else 1.5.dp.toPx(),
+                                pathEffect = if (triggered) null else dashed
+                            )
+                        )
+                        // Drag vector line from touch-down to current finger
+                        drawLine(
+                            color = if (triggered) primaryColor else onSurfaceVariantColor,
+                            start = activeDown,
+                            end = activeCur,
+                            strokeWidth = 3.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(
+                            color = if (triggered) primaryColor else onSurfaceVariantColor,
+                            radius = 5.dp.toPx(),
+                            center = activeCur
+                        )
+                    } else {
+                        // Idle reference ring around key center showing exact physical activation radius
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.40f),
+                            radius = thresholdPx,
+                            center = center,
+                            style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashed)
+                        )
+                    }
+                }
+            }
+
+            // Progress bar visualizing distance vs flick threshold
+            val progress = (lastDistanceDp / sensitivityDp.coerceAtLeast(1f)).coerceIn(0f, 1f)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = if (isFlickTriggered) primaryColor else outlineColor,
+                    trackColor = surfaceVariantColor
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (recentChars.isEmpty()) {
+                            "点線の円を越えるとフリック判定になります"
+                        } else {
+                            "テスト履歴：${recentChars.joinToString(" ")}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onSurfaceVariantColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (recentChars.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                recentChars = emptyList()
+                                lastConfirmedDirection = null
+                                lastDistanceDp = 0f
+                            }
+                        ) {
+                            Text("クリア", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlickDirectionGuideChip(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+        )
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }

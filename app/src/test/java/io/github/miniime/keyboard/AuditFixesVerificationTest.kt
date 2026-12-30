@@ -2077,4 +2077,71 @@ class AuditFixesVerificationTest {
             )
         )
     }
+
+    @Test
+    fun keyboardHeightVisualDragAndPercentInputPreserveExactBoundsAndScale() {
+        // Exact multiplier bounds remain unchanged (80% .. 130%)
+        assertEquals(0.80f, io.github.miniime.keyboard.ime.view.KeyboardCanvasView.MIN_HEIGHT_SCALE_UI, 0.0001f)
+        assertEquals(1.30f, io.github.miniime.keyboard.ime.view.KeyboardCanvasView.MAX_HEIGHT_SCALE_UI, 0.0001f)
+
+        // Portrait real height math: (58dp * 4 * scale + 8dp) * density
+        val density = 3.0f
+        assertEquals(
+            720, // (58*4*1.0 + 8) * 3 = 240 * 3
+            io.github.miniime.keyboard.ime.view.KeyboardCanvasView.computeKeyboardHeightPx(
+                rowCount = 4,
+                heightScale = 1.0f,
+                isLandscape = false,
+                density = density,
+                screenHeightPx = 2400
+            )
+        )
+        assertEquals(
+            581, // ((58*4*0.80) + 8) * 3 = 193.6 * 3 = 580.8 -> 581
+            io.github.miniime.keyboard.ime.view.KeyboardCanvasView.computeKeyboardHeightPx(
+                rowCount = 4,
+                heightScale = 0.80f,
+                isLandscape = false,
+                density = density,
+                screenHeightPx = 2400
+            )
+        )
+
+        // Dragging UP (negative dy) increases scale 1:1; dragging DOWN decreases scale; clamped strictly to 0.80..1.30
+        val upScale = io.github.miniime.keyboard.ime.view.KeyboardCanvasView.computeHeightScaleFromDragDelta(
+            currentScale = 1.0f,
+            dragDyPx = -(58f * 4f * density * 0.15f), // drag up by +15% height
+            rowCount = 4,
+            isLandscape = false,
+            density = density
+        )
+        assertEquals(1.15f, upScale, 0.001f)
+
+        val clampedMax = io.github.miniime.keyboard.ime.view.KeyboardCanvasView.computeHeightScaleFromDragDelta(
+            currentScale = 1.25f,
+            dragDyPx = -500f,
+            rowCount = 4,
+            isLandscape = false,
+            density = density
+        )
+        assertEquals(1.30f, clampedMax, 0.0001f)
+
+        val clampedMin = io.github.miniime.keyboard.ime.view.KeyboardCanvasView.computeHeightScaleFromDragDelta(
+            currentScale = 0.85f,
+            dragDyPx = +500f,
+            rowCount = 4,
+            isLandscape = false,
+            density = density
+        )
+        assertEquals(0.80f, clampedMin, 0.0001f)
+
+        // Direct numeric percent input accepts 80..130 and rejects out-of-range / invalid strings
+        assertEquals(0.80f, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("80")!!, 0.0001f)
+        assertEquals(1.00f, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("100%")!!, 0.0001f)
+        assertEquals(1.30f, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("130")!!, 0.0001f)
+        assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("79"))
+        assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("131"))
+        assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput(""))
+        assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("abc"))
+    }
 }

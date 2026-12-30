@@ -1,6 +1,8 @@
 package io.github.miniime.keyboard.ui.settings
 
+import android.content.res.Configuration
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -8,24 +10,30 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,11 +43,15 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -57,10 +69,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,13 +83,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.room.withTransaction
 import io.github.miniime.keyboard.MiniImeApplication
 import io.github.miniime.keyboard.R
@@ -87,6 +109,10 @@ import io.github.miniime.keyboard.data.ThemeMode
 import io.github.miniime.keyboard.data.TsvDictionaryCodec
 import io.github.miniime.keyboard.data.UserDictionaryEntity
 import io.github.miniime.keyboard.engine.UserDictWord
+import io.github.miniime.keyboard.ime.KeyboardLayouts
+import io.github.miniime.keyboard.ime.MiniImeService
+import io.github.miniime.keyboard.ime.ShiftState
+import io.github.miniime.keyboard.ime.view.KeyboardCanvasView
 import io.github.miniime.keyboard.theme.BitmapDecodeHelper
 import io.github.miniime.keyboard.theme.CustomThemeSpec
 import io.github.miniime.keyboard.theme.InstalledCustomTheme
@@ -116,6 +142,7 @@ fun ThemeCustomizationScreen(
         }
     }
     var spacebarLabel by remember(settings.spacebarCustomLabel) { mutableStateOf(settings.spacebarCustomLabel) }
+    var showVisualHeightAdjuster by remember { mutableStateOf(false) }
 
     val activeCustom = remember(settings.activeCustomThemeId, installedThemes) {
         installedThemes.firstOrNull { it.spec.id == settings.activeCustomThemeId }
@@ -239,6 +266,7 @@ fun ThemeCustomizationScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     SettingsSubScaffold(title = "外観・レイアウト", onBack = onBack) { modifier ->
         LazyColumn(modifier = modifier) {
             // 1. Live Interactive Keyboard Preview
@@ -395,13 +423,10 @@ fun ThemeCustomizationScreen(
             }
 
             item {
-                SliderSettingRow(
-                    title = "キーボードの高さ倍率",
-                    valueLabel = "${(settings.keyboardHeightScale * 100).roundToInt()}%",
-                    value = settings.keyboardHeightScale,
-                    valueRange = 0.80f..1.30f,
-                    formatLabel = { "${(it * 100).roundToInt()}%" },
-                    onValueChange = { v -> onUpdate { it.copy(keyboardHeightScale = v) } }
+                KeyboardHeightSettingSection(
+                    heightScale = settings.keyboardHeightScale,
+                    onHeightScaleChange = { v -> onUpdate { it.copy(keyboardHeightScale = v) } },
+                    onOpenVisualAdjuster = { showVisualHeightAdjuster = true }
                 )
             }
 
@@ -831,6 +856,19 @@ fun ThemeCustomizationScreen(
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    if (showVisualHeightAdjuster) {
+        VisualKeyboardHeightOverlay(
+            settings = settings,
+            resolved = liveResolved,
+            onConfirm = { newScale ->
+                onUpdate { it.copy(keyboardHeightScale = newScale) }
+                showVisualHeightAdjuster = false
+            },
+            onDismiss = { showVisualHeightAdjuster = false }
+        )
+    }
     }
 }
 
@@ -1875,5 +1913,454 @@ fun BackupAndResetScreen(
                 TextButton(onClick = { showResetConfirm = false }) { Text("キャンセル") }
             }
         )
+    }
+}
+
+internal fun parseKeyboardHeightPercentInput(raw: String): Float? {
+    val cleaned = raw.trim().removeSuffix("%").trim()
+    if (cleaned.isEmpty()) return null
+    val parsed = cleaned.toIntOrNull() ?: return null
+    val minPct = (KeyboardCanvasView.MIN_HEIGHT_SCALE_UI * 100f).roundToInt()
+    val maxPct = (KeyboardCanvasView.MAX_HEIGHT_SCALE_UI * 100f).roundToInt()
+    if (parsed !in minPct..maxPct) return null
+    return parsed / 100f
+}
+
+private fun clampHeightScaleToUiRange(scale: Float): Float {
+    val minPct = (KeyboardCanvasView.MIN_HEIGHT_SCALE_UI * 100f).roundToInt()
+    val maxPct = (KeyboardCanvasView.MAX_HEIGHT_SCALE_UI * 100f).roundToInt()
+    return (scale * 100f).roundToInt().coerceIn(minPct, maxPct) / 100f
+}
+
+@Composable
+private fun KeyboardHeightSettingSection(
+    heightScale: Float,
+    onHeightScaleChange: (Float) -> Unit,
+    onOpenVisualAdjuster: () -> Unit
+) {
+    val minPct = (KeyboardCanvasView.MIN_HEIGHT_SCALE_UI * 100f).roundToInt()
+    val maxPct = (KeyboardCanvasView.MAX_HEIGHT_SCALE_UI * 100f).roundToInt()
+    val currentPct = (heightScale * 100f).roundToInt().coerceIn(minPct, maxPct)
+    var percentText by remember(currentPct) { mutableStateOf(currentPct.toString()) }
+    val parsedInput = parseKeyboardHeightPercentInput(percentText)
+    val isInputError = percentText.isNotBlank() && parsedInput == null
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SliderSettingRow(
+            title = "キーボードの高さ倍率",
+            valueLabel = "$currentPct%",
+            value = heightScale.coerceIn(KeyboardCanvasView.MIN_HEIGHT_SCALE_UI, KeyboardCanvasView.MAX_HEIGHT_SCALE_UI),
+            valueRange = KeyboardCanvasView.MIN_HEIGHT_SCALE_UI..KeyboardCanvasView.MAX_HEIGHT_SCALE_UI,
+            formatLabel = { "${(it * 100f).roundToInt()}%" },
+            onLiveValueChange = { live ->
+                percentText = (live * 100f).roundToInt().coerceIn(minPct, maxPct).toString()
+            },
+            onValueChange = { v ->
+                val clamped = clampHeightScaleToUiRange(v)
+                percentText = (clamped * 100f).roundToInt().toString()
+                onHeightScaleChange(clamped)
+            }
+        )
+
+        // Numeric fine-tuning controls + visual real-keyboard launcher
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    enabled = currentPct > minPct,
+                    onClick = { onHeightScaleChange((currentPct - 1).coerceIn(minPct, maxPct) / 100f) }
+                ) {
+                    Icon(Icons.Default.Remove, contentDescription = "1% 低くする")
+                }
+                OutlinedTextField(
+                    value = percentText,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        percentText = digits
+                        parseKeyboardHeightPercentInput(digits)?.let { validScale ->
+                            onHeightScaleChange(validScale)
+                        }
+                    },
+                    label = { Text("倍率 ($minPct〜$maxPct)") },
+                    suffix = { Text("%") },
+                    isError = isInputError,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(126.dp)
+                )
+                IconButton(
+                    enabled = currentPct < maxPct,
+                    onClick = { onHeightScaleChange((currentPct + 1).coerceIn(minPct, maxPct) / 100f) }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "1% 高くする")
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    enabled = currentPct != 100,
+                    onClick = { onHeightScaleChange(1.0f) }
+                ) {
+                    Text("100%")
+                }
+            }
+
+            FilledTonalButton(
+                onClick = onOpenVisualAdjuster,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SwapVert,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("実際のキーボードを表示して高さを視覚調整")
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisualKeyboardHeightOverlay(
+    settings: ImeSettings,
+    resolved: ResolvedTheme,
+    onConfirm: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val haptic = LocalHapticFeedback.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val minPct = (KeyboardCanvasView.MIN_HEIGHT_SCALE_UI * 100f).roundToInt()
+    val maxPct = (KeyboardCanvasView.MAX_HEIGHT_SCALE_UI * 100f).roundToInt()
+
+    var draftScale by remember {
+        mutableFloatStateOf(
+            settings.keyboardHeightScale.coerceIn(
+                KeyboardCanvasView.MIN_HEIGHT_SCALE_UI,
+                KeyboardCanvasView.MAX_HEIGHT_SCALE_UI
+            )
+        )
+    }
+    val draftPct = (draftScale * 100f).roundToInt().coerceIn(minPct, maxPct)
+    var pctText by remember(draftPct) { mutableStateOf(draftPct.toString()) }
+    var lastHapticPctBucket by remember { mutableIntStateOf(draftPct / 5) }
+    val latestDraftScale by rememberUpdatedState(draftScale)
+
+    val previewSettings = remember(settings, draftScale) {
+        settings.copy(keyboardHeightScale = draftScale)
+    }
+    val previewMode = remember(isLandscape, settings.jaPortraitLayout, settings.jaLandscapeLayout) {
+        MiniImeService.resolveJapaneseModeForOrientation(
+            isLandscape = isLandscape,
+            portraitLayout = settings.jaPortraitLayout,
+            landscapeLayout = settings.jaLandscapeLayout
+        )
+    }
+    val previewGrid = remember(previewMode, settings) {
+        KeyboardLayouts.build(
+            mode = previewMode,
+            shiftState = ShiftState.OFF,
+            symbolsPage = 0,
+            enterLabel = "↵",
+            spaceLabel = if (settings.spacebarCustomEnabled) settings.spacebarCustomLabel.ifBlank { "Mini IME" } else "空白",
+            showLongPressEditBadges = settings.longPressEditShortcuts,
+            show12KeyFlickHints = settings.show12KeyFlickHints,
+            useCustomSpacebarLabel = settings.spacebarCustomEnabled,
+            isComposing = false,
+            enTopRowUpFlickNumber = settings.enTopRowUpFlickNumber,
+            enBottomCustomKey1 = settings.enBottomCustomKey1,
+            enBottomCustomKey2 = settings.enBottomCustomKey2
+        )
+    }
+    val screenHeightPx = context.resources.displayMetrics.heightPixels
+    val keyboardHeightPx = KeyboardCanvasView.computeKeyboardHeightPx(
+        rowCount = previewGrid.rowCount,
+        heightScale = draftScale,
+        isLandscape = isLandscape,
+        density = density.density,
+        screenHeightPx = screenHeightPx
+    )
+    val keyboardHeightDp = with(density) { keyboardHeightPx.toDp() }
+    val stripRowDp = if (isLandscape) 34.dp else 42.dp
+    val toolbarIcons = remember(settings) { settings.visibleToolbarItems().take(6) }
+    val panelCorner = settings.panelCornerRadiusDp.coerceIn(0f, 32f).dp
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        // Floating control card in upper area with live % + numeric controls + Save/Cancel
+        Card(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "実際のキーボードで高さ調整",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "下のバーを上下ドラッグ、または数値で調整（$minPct%〜$maxPct%）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = "$draftPct%",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "キー領域 約 ${keyboardHeightDp.value.roundToInt()} dp",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = draftPct > minPct,
+                            onClick = { draftScale = (draftPct - 1).coerceIn(minPct, maxPct) / 100f },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = "1% 低くする", modifier = Modifier.size(18.dp))
+                        }
+
+                        OutlinedTextField(
+                            value = pctText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }.take(3)
+                                pctText = digits
+                                parseKeyboardHeightPercentInput(digits)?.let { valid ->
+                                    draftScale = valid
+                                }
+                            },
+                            suffix = { Text("%") },
+                            isError = pctText.isNotBlank() && parseKeyboardHeightPercentInput(pctText) == null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(92.dp)
+                        )
+
+                        OutlinedButton(
+                            enabled = draftPct < maxPct,
+                            onClick = { draftScale = (draftPct + 1).coerceIn(minPct, maxPct) / 100f },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "1% 高くする", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        enabled = draftPct != 100,
+                        onClick = { draftScale = 1.0f }
+                    ) { Text("100%に戻す") }
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(onClick = onDismiss) {
+                        Text("キャンセル")
+                    }
+                    Button(onClick = { onConfirm(clampHeightScaleToUiRange(draftScale)) }) {
+                        Text("保存")
+                    }
+                }
+            }
+        }
+
+        // Bottom-anchored 1:1 REAL KeyboardCanvasView + Top Drag Handle
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Drag-to-resize top handle bar (1:1 vertical tracking with finger)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(isLandscape, previewGrid.rowCount) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val nextScale = KeyboardCanvasView.computeHeightScaleFromDragDelta(
+                                currentScale = latestDraftScale,
+                                dragDyPx = dragAmount,
+                                rowCount = previewGrid.rowCount,
+                                isLandscape = isLandscape,
+                                density = density.density
+                            )
+                            draftScale = nextScale
+                            val nextBucket = ((nextScale * 100f).roundToInt()) / 5
+                            if (nextBucket != lastHapticPctBucket) {
+                                lastHapticPctBucket = nextBucket
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    },
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                tonalElevation = 4.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f))
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SwapVert,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "上下にドラッグして高さを変更（現在 $draftPct%）",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            // Authentic IME surface matching user's margins, corner radius, strip height & real KeyboardCanvasView
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = settings.horizontalMarginDp.coerceIn(0f, 24f).dp,
+                        end = settings.horizontalMarginDp.coerceIn(0f, 24f).dp,
+                        bottom = settings.bottomMarginDp.coerceIn(0f, 32f).dp
+                    )
+                    .clip(RoundedCornerShape(panelCorner))
+                    .background(Color(resolved.keyboardBg))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Authentic strip bar (2 rows when AI dedicated top bar is enabled, else 1 row)
+                    if (settings.aiDedicatedTopRowEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(stripRowDp)
+                                .background(Color(resolved.candidateBarBg)),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "AI 変換 / ライブ変換バー（実寸目安）",
+                                fontSize = 12.sp,
+                                color = Color(resolved.candidateText).copy(alpha = 0.65f),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(stripRowDp)
+                            .background(Color(resolved.candidateBarBg))
+                            .padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        toolbarIcons.forEach { action ->
+                            Icon(
+                                painter = painterResource(action.iconRes),
+                                contentDescription = null,
+                                tint = Color(resolved.candidateText),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // 1:1 REAL KeyboardCanvasView rendered directly at actual physical height!
+                    AndroidView(
+                        factory = { ctx ->
+                            KeyboardCanvasView(ctx).apply {
+                                updateState(
+                                    newGrid = previewGrid,
+                                    newSettings = previewSettings,
+                                    newTheme = resolved,
+                                    isShiftActive = false
+                                )
+                            }
+                        },
+                        update = { view ->
+                            view.updateState(
+                                newGrid = previewGrid,
+                                newSettings = previewSettings,
+                                newTheme = resolved,
+                                isShiftActive = false
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(keyboardHeightDp)
+                    )
+                }
+            }
+        }
     }
 }

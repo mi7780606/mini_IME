@@ -677,6 +677,7 @@ fun SliderSettingRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     formatLabel: ((Float) -> String)? = null,
+    onLiveValueChange: ((Float) -> Unit)? = null,
     onValueChange: (Float) -> Unit
 ) {
     var localValue by remember(value) { mutableFloatStateOf(value) }
@@ -709,6 +710,7 @@ fun SliderSettingRow(
             value = localValue,
             onValueChange = { next ->
                 localValue = next
+                onLiveValueChange?.invoke(next)
                 // When formatLabel renders live values locally, defer DataStore writes until drag finishes
                 // (eliminates per-frame DataStore I/O and full-screen recomposition stutter!).
                 if (formatLabel == null) {
