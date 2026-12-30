@@ -29,6 +29,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import io.github.miniime.keyboard.MiniImeApplication
 import io.github.miniime.keyboard.R
 import io.github.miniime.keyboard.data.ClipboardEntity
+import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.EmojiUsageEntity
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
@@ -165,6 +166,7 @@ class MiniImeService : InputMethodService() {
     private var convertCycleSteps: List<ConvertCycleStep> = emptyList()
     private var convertCyclePos: Int = -1
     private var convertCycleTrailingSeg: String = ""
+    private var convertCycleReplacesRow1: Boolean = false
     private var lastRenderedComposing: Boolean = false
 
     private var activePanel: ActivePanel = ActivePanel.KEYBOARD
@@ -390,7 +392,9 @@ class MiniImeService : InputMethodService() {
                     if (currentPreedit.isEmpty()) return
                     if (inputMode == KeyboardInputMode.EN_QWERTY) return
                     triggerHaptic(false)
-                    performConvertCycle()
+                    // 2nd-row right-end convert button ALWAYS runs the 5-step script cycle
+                    // (Hiragana -> Katakana -> Romaji lower -> Romaji upper -> Half-width Katakana)
+                    performConvertCycle(forceScriptCycle = true)
                 }
                 override fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int) {
                     if (currentPreedit.isNotEmpty()) return
@@ -1155,7 +1159,7 @@ class MiniImeService : InputMethodService() {
     }
 
     private fun resolveRow1CandidatesForDisplay(): Pair<List<CandidateItem>, Int> {
-        if (isConvertCycling() && currentPreedit.isNotEmpty()) {
+        if (isConvertCycling() && convertCycleReplacesRow1 && currentPreedit.isNotEmpty()) {
             val cycleCandidates = ConversionCycler.buildCycleCandidates(
                 activeSegment = activeConvertCycleSegment(),
                 steps = convertCycleSteps,
@@ -1446,12 +1450,13 @@ class MiniImeService : InputMethodService() {
                     convertCyclePos < 0 &&
                     isLiveOverrideAnnotation(liveConvertedCandidate?.annotation) &&
                     (panelAiCand == null || panelAiCand.value != liveConvertedCandidate?.value)
-                val aiColor = if (!isConvertCycling() && !liveOverriddenByLearning && settings.aiHighlightColorEnabled) {
+                val isScriptCycleRow1 = isConvertCycling() && convertCycleReplacesRow1
+                val aiColor = if (!isScriptCycleRow1 && !liveOverriddenByLearning && settings.aiHighlightColorEnabled) {
                     if (settings.aiHighlightColorArgb != 0L) settings.aiHighlightColorArgb.toInt() else theme.accentKeyBg
                 } else {
                     null
                 }
-                val (panelCandidates, panelFocusedIdx) = if (!isConvertCycling() &&
+                val (panelCandidates, panelFocusedIdx) = if (!isScriptCycleRow1 &&
                     shouldShowDedicatedAiRow() &&
                     !liveOverriddenByLearning &&
                     displayCandidates.any { it.annotation == "AI" } &&
@@ -2207,16 +2212,22 @@ class MiniImeService : InputMethodService() {
         updateStrip()
     }
 
-    private fun performConvertCycle() {
+    private fun performConvertCycle(forceScriptCycle: Boolean = false) {
         if (currentPreedit.isEmpty()) return
         cancelPendingEnterCommitOnly()
         cancelPendingMirrorFlush()
         if (pendingForgetCandidate != null) {
             pendingForgetCandidate = null
         }
-        // 変換キー: Hiragana -> Katakana -> Romaji (lower) -> Romaji (upper) -> Half-width Katakana
         cancelPendingAiConversion()
         liveConvertedCandidate = null
+        val useScriptCycle = forceScriptCycle || settings.convertKeyBehavior == ConvertKeyBehavior.SCRIPT_CYCLE
+        if (convertCycleSteps.isNotEmpty() && convertCycleReplacesRow1 != useScriptCycle) {
+            // Switching between candidate cycling (変換キー) and script cycling (2段目右端ボタン) mid-composing
+            convertCycleSteps = emptyList()
+            convertCyclePos = -1
+            convertCycleTrailingSeg = ""
+        }
         val activeSeg = activeConvertCycleSegment()
         val trailingSeg = if (lastPreeditCursor in 1 until currentPreedit.length) {
             currentPreedit.substring(lastPreeditCursor)
@@ -2225,30 +2236,67 @@ class MiniImeService : InputMethodService() {
         }
         val wasEmpty = convertCycleSteps.isEmpty()
         if (wasEmpty) {
-            convertCycleSteps = ConversionCycler.buildCycle(
-                preedit = activeSeg,
-                candidates = currentCandidates,
-                rawRomaji = if (inputMode == KeyboardInputMode.JA_QWERTY && trailingSeg.isEmpty()) rawRomajiBuffer else "",
-                segmentOnly = trailingSeg.isNotEmpty()
-            )
+            if (useScriptCycle) {
+                convertCycleReplacesRow1 = true
+                convertCycleSteps = ConversionCycler.buildCycle(
+                    preedit = activeSeg,
+                    candidates = currentCandidates,
+                    rawRomaji = if (inputMode == KeyboardInputMode.JA_QWERTY && trailingSeg.isEmpty()) rawRomajiBuffer else "",
+                    segmentOnly = trailingSeg.isNotEmpty()
+                )
+            } else {
+                val skipAiInRow1 = shouldShowDedicatedAiRow() &&
+                    currentCandidates.any { it.annotation == "AI" } &&
+                    currentCandidates.any { it.annotation != "AI" }
+                val candSteps = ConversionCycler.buildCandidateCycle(
+                    candidates = currentCandidates,
+                    skipDedicatedAiRow = skipAiInRow1
+                )
+                if (candSteps.isNotEmpty()) {
+                    convertCycleReplacesRow1 = false
+                    convertCycleSteps = candSteps
+                } else {
+                    convertCycleReplacesRow1 = true
+                    convertCycleSteps = ConversionCycler.buildCycle(
+                        preedit = activeSeg,
+                        candidates = currentCandidates,
+                        rawRomaji = if (inputMode == KeyboardInputMode.JA_QWERTY && trailingSeg.isEmpty()) rawRomajiBuffer else "",
+                        segmentOnly = trailingSeg.isNotEmpty()
+                    )
+                }
+            }
         }
         if (convertCycleSteps.isEmpty()) return
+
+        fun resolveTrailingForStep(step: ConvertCycleStep): String {
+            if (trailingSeg.isEmpty()) return ""
+            if (convertCycleReplacesRow1) return trailingSeg
+            val cand = step.candidateIndex?.let { currentCandidates.getOrNull(it) }
+            return if (cand != null && cand.reading == activeSeg && !step.value.endsWith(trailingSeg)) {
+                trailingSeg
+            } else {
+                ""
+            }
+        }
+
         if (wasEmpty && convertCyclePos < 0 && convertCycleSteps.size > 1) {
-            val firstStepPreview = convertCycleSteps[0].value + trailingSeg
+            val firstStep = convertCycleSteps[0]
+            val firstStepPreview = firstStep.value + resolveTrailingForStep(firstStep)
             val currentlyDisplayed = when {
                 webSearchOpen || isEmojiSearchActive() -> currentPreedit
                 else -> lastSentComposingText.ifEmpty { currentPreedit }
             }
-            // If editor already shows Hiragana (steps[0]), advance straight to Katakana (steps[1]) on first tap;
-            // if editor displays mirrored Kanji, first tap reverts cleanly to Hiragana (steps[0]).
+            // If editor already shows steps[0] (e.g. Hiragana in script mode, or mirrored top candidate in candidate mode),
+            // advance directly to steps[1] on the first tap so the user gets immediate visual progression.
             convertCyclePos = if (currentlyDisplayed == firstStepPreview) 1 else 0
         } else {
             convertCyclePos = (convertCyclePos + 1) % convertCycleSteps.size
         }
         val step = convertCycleSteps[convertCyclePos]
-        focusedCandidateIndex = convertCyclePos
-        convertCycleTrailingSeg = trailingSeg
-        val previewValue = step.value + trailingSeg
+        val stepTrailing = resolveTrailingForStep(step)
+        focusedCandidateIndex = if (convertCycleReplacesRow1) convertCyclePos else (step.candidateIndex ?: -1)
+        convertCycleTrailingSeg = stepTrailing
+        val previewValue = step.value + stepTrailing
         when {
             webSearchOpen -> {
                 webSearchBarView.render(webSearchQuery, previewValue, settings.searchEnginePreset.label, resolvedTheme ?: return)
@@ -2271,6 +2319,7 @@ class MiniImeService : InputMethodService() {
         convertCycleSteps = emptyList()
         convertCyclePos = -1
         convertCycleTrailingSeg = ""
+        convertCycleReplacesRow1 = false
     }
 
     private fun cancelPendingAiConversion() {
@@ -2846,6 +2895,12 @@ class MiniImeService : InputMethodService() {
                 preedit = currentPreedit,
                 candidates = mergedCandidates,
                 userDictEntries = app.engineManager.userDictionarySnapshot()
+            )
+        }
+        if (isJapaneseMode && currentPreedit.isNotEmpty()) {
+            mergedCandidates = JapaneseNumberCandidateHelper.injectNumberCandidates(
+                preedit = currentPreedit,
+                baseCandidates = mergedCandidates
             )
         }
         if (settings.jaEnglishCandidatesEnabled && isJapaneseMode && (currentPreedit.isNotEmpty() || rawRomajiBuffer.isNotEmpty())) {
@@ -4099,7 +4154,7 @@ class MiniImeService : InputMethodService() {
                     updateAutoCapitalize()
                 }
                 currentPreedit.isNotEmpty() -> {
-                    performConvertCycle()
+                    performConvertCycle(forceScriptCycle = false)
                 }
                 wasUpFlick -> {
                     // Up-flick on Spacebar always inserts a full-width space "　"

@@ -6,6 +6,7 @@ import io.github.miniime.keyboard.engine.EnglishPredictionEngine
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.util.zip.GZIPInputStream
 
 /**
  * High-coverage offline Japanese-to-English, Alphabet & Proper Noun candidate engine.
@@ -24,17 +25,24 @@ import java.io.InputStreamReader
 object JapaneseEnglishCandidateHelper {
 
     private const val ASSET_DICT_NAME = "ja_en_proper_dict.tsv"
+    private const val ASSET_KATAKANA_DICT_NAME = "katakana_en_dict.tsv.gz"
+    private const val RANK_PROPER_DEFAULT = 50
+    private const val RANK_LOAN_FALLBACK = 9999
 
     private data class ReadingEntry(
         val reading: String,
         val words: List<String>,
-        val normalizedReading: String = ""
+        val normalizedReading: String = "",
+        val freqRank: Int = RANK_PROPER_DEFAULT
     )
 
     private class DictionaryIndex(
         val entries: List<ReadingEntry>,
         val exactMap: Map<String, List<String>>,
         val normalizedMap: Map<String, List<String>>,
+        val looseMap: Map<String, List<String>>,
+        val exactRankMap: Map<String, Int>,
+        val normalizedRankMap: Map<String, Int>,
         val prefixBuckets: Map<String, List<ReadingEntry>>
     )
 
@@ -104,29 +112,80 @@ object JapaneseEnglishCandidateHelper {
     private var assetLoaded: Boolean = false
 
     @Volatile
+    private var loadedProperEntries: List<ReadingEntry> = emptyList()
+
+    @Volatile
+    private var loadedKatakanaEntries: List<ReadingEntry> = emptyList()
+
+    @Volatile
     private var activeIndex: DictionaryIndex = buildIndex(coreFallbackEntries)
 
     fun ensureLoaded(context: Context) {
         if (assetLoaded) return
         synchronized(this) {
             if (assetLoaded) return
-            try {
-                context.assets.open(ASSET_DICT_NAME).use { stream ->
-                    loadFromStream(stream)
-                }
-                assetLoaded = true
+            val proper = try {
+                context.assets.open(ASSET_DICT_NAME).use { parseTsvEntries(it, defaultRank = RANK_PROPER_DEFAULT) }
             } catch (_: Throwable) {
-                // Keep coreFallbackEntries if asset is unavailable
+                emptyList()
+            }
+            val katakana = try {
+                context.assets.open(ASSET_KATAKANA_DICT_NAME).use { raw ->
+                    GZIPInputStream(raw).use { gz -> parseTsvEntries(gz, defaultRank = RANK_LOAN_FALLBACK) }
+                }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            loadedProperEntries = proper
+            loadedKatakanaEntries = katakana
+            if (proper.isNotEmpty() || katakana.isNotEmpty()) {
+                activeIndex = buildIndex(proper + coreFallbackEntries + katakana)
+                assetLoaded = true
             }
         }
     }
 
     /**
-     * Loads `reading<TAB>word1|word2|...` dictionary entries from an [InputStream]
-     * and merges them on top of the built-in core fallback.
+     * Loads `reading<TAB>word1|word2|...` proper-noun dictionary entries from an [InputStream]
+     * and merges them on top of the built-in core fallback and any loaded Katakana dictionary.
      */
     fun loadFromStream(inputStream: InputStream): Int {
-        val parsed = ArrayList<ReadingEntry>(1024)
+        val parsed = parseTsvEntries(inputStream, defaultRank = RANK_PROPER_DEFAULT)
+        if (parsed.isNotEmpty()) {
+            synchronized(this) {
+                loadedProperEntries = parsed
+                activeIndex = buildIndex(loadedProperEntries + coreFallbackEntries + loadedKatakanaEntries)
+                assetLoaded = true
+            }
+        }
+        return parsed.size
+    }
+
+    /**
+     * Loads `reading<TAB>word1|word2|...[<TAB>freq_rank]` Katakana-only loanword entries from an [InputStream]
+     * (plain UTF-8 TSV) beneath curated proper-noun entries so proper-noun casing stays intact.
+     */
+    fun loadKatakanaDictFromStream(inputStream: InputStream): Int {
+        val parsed = parseTsvEntries(inputStream, defaultRank = RANK_LOAN_FALLBACK)
+        if (parsed.isNotEmpty()) {
+            synchronized(this) {
+                loadedKatakanaEntries = parsed
+                activeIndex = buildIndex(loadedProperEntries + coreFallbackEntries + loadedKatakanaEntries)
+                assetLoaded = true
+            }
+        }
+        return parsed.size
+    }
+
+    /**
+     * Loads gzipped `katakana_en_dict.tsv.gz` from an [InputStream] (also useful in JVM unit tests).
+     */
+    fun loadKatakanaDictFromGzipStream(inputStream: InputStream): Int {
+        return GZIPInputStream(inputStream).use { loadKatakanaDictFromStream(it) }
+    }
+
+    private fun parseTsvEntries(inputStream: InputStream, defaultRank: Int): List<ReadingEntry> {
+        val parsed = ArrayList<ReadingEntry>(2048)
         BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).useLines { lines ->
             lines.forEachIndexed { idx, rawLine ->
                 var line = rawLine
@@ -135,29 +194,34 @@ object JapaneseEnglishCandidateHelper {
                 }
                 val trimmed = line.trim()
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
-                val tabIdx = trimmed.indexOf('\t')
-                if (tabIdx <= 0 || tabIdx >= trimmed.lastIndex) return@forEachIndexed
-                val reading = trimmed.substring(0, tabIdx).trim()
-                val rawWords = trimmed.substring(tabIdx + 1).trim()
+                val tab1 = trimmed.indexOf('\t')
+                if (tab1 <= 0 || tab1 >= trimmed.lastIndex) return@forEachIndexed
+                val reading = trimmed.substring(0, tab1).trim()
+                val tab2 = trimmed.indexOf('\t', startIndex = tab1 + 1)
+                val rawWords = if (tab2 > tab1) trimmed.substring(tab1 + 1, tab2).trim() else trimmed.substring(tab1 + 1).trim()
+                val rank = if (tab2 > tab1 && tab2 < trimmed.lastIndex) {
+                    trimmed.substring(tab2 + 1).trim().toIntOrNull() ?: defaultRank
+                } else {
+                    defaultRank
+                }
                 val words = rawWords.split('|').map { it.trim() }.filter { it.isNotEmpty() }
                 if (reading.isNotEmpty() && words.isNotEmpty()) {
-                    parsed += ReadingEntry(reading, words)
+                    parsed += ReadingEntry(reading = reading, words = words, freqRank = rank)
                 }
             }
         }
-        if (parsed.isNotEmpty()) {
-            activeIndex = buildIndex(parsed + coreFallbackEntries)
-            assetLoaded = true
-        }
-        return parsed.size
+        return parsed
     }
 
     fun entryCount(): Int = activeIndex.exactMap.size
 
     private fun buildIndex(entries: List<ReadingEntry>): DictionaryIndex {
         val exact = LinkedHashMap<String, MutableList<String>>(entries.size)
+        val exactRank = HashMap<String, Int>(entries.size)
         val normalized = HashMap<String, MutableList<String>>(entries.size)
-        val buckets = HashMap<String, MutableList<ReadingEntry>>(256)
+        val normalizedRank = HashMap<String, Int>(entries.size)
+        val loose = HashMap<String, MutableList<String>>(entries.size)
+        val buckets = HashMap<String, MutableList<ReadingEntry>>(1024)
         val dedupedEntries = ArrayList<ReadingEntry>(entries.size)
 
         for (entry in entries) {
@@ -165,18 +229,42 @@ object JapaneseEnglishCandidateHelper {
             for (w in entry.words) {
                 if (w !in list) list += w
             }
+            val prevExactRank = exactRank[entry.reading]
+            if (prevExactRank == null || entry.freqRank < prevExactRank) {
+                exactRank[entry.reading] = entry.freqRank
+            }
+
             val normKey = normalizeLoanReading(entry.reading)
             if (normKey.isNotEmpty() && normKey != entry.reading) {
                 val nList = normalized.getOrPut(normKey) { mutableListOf() }
                 for (w in entry.words) {
                     if (w !in nList) nList += w
                 }
+                val prevNormRank = normalizedRank[normKey]
+                if (prevNormRank == null || entry.freqRank < prevNormRank) {
+                    normalizedRank[normKey] = entry.freqRank
+                }
+            }
+
+            // Build loose phonetic index (strips internal ー/っ and collapses loanword digraphs)
+            // for readings >= 4 chars so spelling variants like こんぴゅた / あぷりけしょん still resolve.
+            if (entry.reading.length >= 4) {
+                val looseKey = normalizeLooseLoanKey(normKey.ifEmpty { entry.reading })
+                if (looseKey.length >= 3 && looseKey != entry.reading && looseKey != normKey) {
+                    val lList = loose.getOrPut(looseKey) { mutableListOf() }
+                    if (lList.size < 4) {
+                        for (w in entry.words) {
+                            if (w !in lList && lList.size < 4) lList += w
+                        }
+                    }
+                }
             }
         }
 
         for ((reading, words) in exact) {
             val normKey = normalizeLoanReading(reading)
-            val merged = ReadingEntry(reading, words.toList(), normKey)
+            val rank = exactRank[reading] ?: RANK_LOAN_FALLBACK
+            val merged = ReadingEntry(reading, words.toList(), normKey, rank)
             dedupedEntries += merged
             if (reading.length >= 2) {
                 val key2 = reading.substring(0, 2)
@@ -190,10 +278,21 @@ object JapaneseEnglishCandidateHelper {
             }
         }
 
+        // Frequency-sort each 2-char prefix bucket once so prefix completion always yields high-frequency English first
+        val bucketComparator = compareBy<ReadingEntry>({ it.freqRank }, { it.reading.length })
+        for (bucket in buckets.values) {
+            if (bucket.size > 1) {
+                bucket.sortWith(bucketComparator)
+            }
+        }
+
         return DictionaryIndex(
             entries = dedupedEntries,
             exactMap = exact,
             normalizedMap = normalized,
+            looseMap = loose,
+            exactRankMap = exactRank,
+            normalizedRankMap = normalizedRank,
             prefixBuckets = buckets
         )
     }
@@ -293,6 +392,165 @@ object JapaneseEnglishCandidateHelper {
             sb.setLength(sb.length - 1)
         }
         return sb.toString()
+    }
+
+    /**
+     * Forgiving Katakana loanword normalization key (Proposal 2):
+     * Strips internal chōon ('ー') and gemination ('っ'), and collapses common Japanese loanword
+     * spelling variations (ゔ→ぶ, ぢ→じ, づ→ず, てぃ→ち, でぃ→じ, ふぁ/ふぃ/ふぇ/ふぉ→は/ひ/へ/ほ, etc.).
+     */
+    fun normalizeLooseLoanKey(input: String): String {
+        if (input.isEmpty()) return ""
+        val base = normalizeLoanReading(input)
+        val n = base.length
+        val sb = StringBuilder(n)
+        var i = 0
+        while (i < n) {
+            val c0 = base[i]
+            if (c0 == 'ー' || c0 == 'っ') {
+                i++
+                continue
+            }
+            val c1 = if (i + 1 < n) base[i + 1] else '\u0000'
+            when {
+                c0 == 'て' && c1 == 'ぃ' -> { sb.append('ち'); i += 2 }
+                c0 == 'で' && c1 == 'ぃ' -> { sb.append('じ'); i += 2 }
+                c0 == 'と' && c1 == 'ぅ' -> { sb.append('つ'); i += 2 }
+                c0 == 'ど' && c1 == 'ぅ' -> { sb.append('ず'); i += 2 }
+                c0 == 'ふ' && c1 == 'ぁ' -> { sb.append('は'); i += 2 }
+                c0 == 'ふ' && c1 == 'ぃ' -> { sb.append('ひ'); i += 2 }
+                c0 == 'ふ' && c1 == 'ぇ' -> { sb.append('へ'); i += 2 }
+                c0 == 'ふ' && c1 == 'ぉ' -> { sb.append('ほ'); i += 2 }
+                c0 == 'う' && c1 == 'ぃ' -> { sb.append('い'); i += 2 }
+                c0 == 'う' && c1 == 'ぇ' -> { sb.append('え'); i += 2 }
+                c0 == 'う' && c1 == 'ぉ' -> { sb.append('お'); i += 2 }
+                c0 == 'し' && c1 == 'ぇ' -> { sb.append('せ'); i += 2 }
+                c0 == 'じ' && c1 == 'ぇ' -> { sb.append('ぜ'); i += 2 }
+                c0 == 'ち' && c1 == 'ぇ' -> { sb.append('て'); i += 2 }
+                c0 == 'ゔ' -> { sb.append('ぶ'); i++ }
+                c0 == 'ぢ' -> { sb.append('じ'); i++ }
+                c0 == 'づ' -> { sb.append('ず'); i++ }
+                else -> { sb.append(c0); i++ }
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Compound Katakana DP segmentation (Proposal 2):
+     * Splits compound Katakana loanwords like "すくりーんれこーだー" -> "screen recorder",
+     * "わいやれすまうす" -> "wireless mouse", "おーとせーぶ" -> "autosave" / "auto save"
+     * into 2..3 high-frequency single-word English loanword segments.
+     */
+    private fun segmentCompoundLoanword(
+        hiragana: String,
+        index: DictionaryIndex,
+        englishEngine: EnglishPredictionEngine?
+    ): List<String> {
+        val n = hiragana.length
+        if (n < 5 || n > 24) return emptyList()
+
+        data class State(val words: List<String>, val cost: Int)
+
+        val dp = arrayOfNulls<State>(n + 1)
+        dp[0] = State(emptyList(), 0)
+
+        for (i in 0 until n) {
+            val cur = dp[i] ?: continue
+            if (cur.words.size >= 3) continue
+            val maxEnd = minOf(n, i + 12)
+            for (end in (i + 2)..maxEnd) {
+                // Skip full string (already handled by exact/normalized lookup)
+                if (i == 0 && end == n) continue
+                val sub = hiragana.substring(i, end)
+                val exactWords = index.exactMap[sub]
+                var chosenWord: String? = null
+                var rank = RANK_LOAN_FALLBACK
+
+                if (exactWords != null) {
+                    val w = exactWords.firstOrNull { isCleanCompoundToken(it) }
+                    if (w != null) {
+                        chosenWord = w
+                        rank = index.exactRankMap[sub] ?: RANK_LOAN_FALLBACK
+                    }
+                }
+                if (chosenWord == null && sub.length >= 3) {
+                    val normSub = normalizeLoanReading(sub)
+                    val normWords = index.exactMap[normSub] ?: index.normalizedMap[normSub]
+                    val w = normWords?.firstOrNull { isCleanCompoundToken(it) }
+                    if (w != null) {
+                        chosenWord = w
+                        rank = index.exactRankMap[normSub] ?: index.normalizedRankMap[normSub] ?: RANK_LOAN_FALLBACK
+                    }
+                }
+                if (chosenWord == null) continue
+                // Require reasonably common loanword segments (avoid random rare splits on normal Japanese)
+                if (sub.length == 2 && rank > 1500) continue
+                if (rank > 8500) continue
+
+                val stepCost = cur.cost + 400 + (rank / 20) + if (sub.length == 2) 120 else 0
+                val existing = dp[end]
+                if (existing == null || stepCost < existing.cost) {
+                    dp[end] = State(cur.words + chosenWord, stepCost)
+                }
+            }
+        }
+
+        val best = dp[n] ?: return emptyList()
+        if (best.words.size !in 2..3) return emptyList()
+
+        val out = LinkedHashSet<String>(2)
+        val spaced = best.words.joinToString(" ")
+        if (best.words.size == 2) {
+            val joined = (best.words[0] + best.words[1]).lowercase()
+            if (englishEngine?.containsWord(joined) == true) {
+                out += joined
+            }
+        }
+        out += spaced
+        return out.toList()
+    }
+
+    private fun isCleanCompoundToken(word: String): Boolean {
+        if (word.length < 2 || word.length > 16) return false
+        for (ch in word) {
+            if (ch !in 'a'..'z' && ch !in 'A'..'Z') return false
+        }
+        return true
+    }
+
+    /**
+     * Detects Katakana / loanword input context (Proposal 3):
+     * True when the primary Mozc candidate is predominantly Katakana (e.g. "コンピューター", "スケジュール")
+     * or when the reading contains explicit foreign loanword markers (ー, ゔ, ふぁ/てぃ/でぃ/うぃ/しぇ...).
+     */
+    internal fun isLoanwordContext(normalizedPreedit: String, baseCandidates: List<CandidateItem>): Boolean {
+        val topVal = baseCandidates.firstOrNull()?.value.orEmpty()
+        if (topVal.length >= 2) {
+            var kataCount = 0
+            for (ch in topVal) {
+                if (ch in '\u30A1'..'\u30FC') kataCount++
+            }
+            if (kataCount * 10 >= topVal.length * 7) return true
+        }
+        if (normalizedPreedit.length >= 2) {
+            for (i in normalizedPreedit.indices) {
+                val c = normalizedPreedit[i]
+                if (c == 'ー' || c == 'ゔ') return true
+                if (i + 1 < normalizedPreedit.length) {
+                    val c1 = normalizedPreedit[i + 1]
+                    if ((c == 'ふ' && c1 in "ぁぃぇぉ") ||
+                        (c == 'て' && c1 == 'ぃ') ||
+                        (c == 'で' && c1 == 'ぃ') ||
+                        (c == 'う' && c1 in "ぃぇぉ") ||
+                        ((c == 'し' || c == 'じ' || c == 'ち') && c1 == 'ぇ')
+                    ) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun katakanaToHiragana(text: String): String {
@@ -529,7 +787,9 @@ object JapaneseEnglishCandidateHelper {
 
         val index = activeIndex
         val suggestions = LinkedHashSet<String>()
+        val loanwordContext = isLoanwordContext(normalizedPreedit, baseCandidates)
         var prioritizeHigh = false
+        var hasDirectLoanwordMatch = false
 
         // 1. JA_QWERTY raw ASCII / English word predictions (fast prefix/exact only — no 1,048-word fuzzy scan per Japanese keystroke)
         if (normalizedAscii.length >= 2 && normalizedAscii.all { it.code in 0x21..0x7E && it.isLetterOrDigit() }) {
@@ -565,10 +825,13 @@ object JapaneseEnglishCandidateHelper {
             suggestions += (letter.code + 0xFEE0).toChar().toString()
         }
 
-        // 3. Exact Japanese reading -> English / Proper Noun dictionary match
-        index.exactMap[normalizedPreedit]?.forEach { suggestions += it }
+        // 3. Exact Japanese reading -> English / Proper Noun / Katakana Loanword dictionary match
+        index.exactMap[normalizedPreedit]?.let { matches ->
+            matches.forEach { suggestions += it }
+            if (matches.isNotEmpty()) hasDirectLoanwordMatch = true
+        }
 
-        // 4. Loanword spelling-variant fallback (compute normKey at most once across steps 4 and 6)
+        // 4. Loanword spelling-variant fallback (compute normKey at most once across steps 4, 4b, 6)
         var cachedNormKey: String? = null
         fun getNormKey(): String {
             return cachedNormKey ?: normalizeLoanReading(normalizedPreedit).also { cachedNormKey = it }
@@ -576,9 +839,26 @@ object JapaneseEnglishCandidateHelper {
         if (suggestions.size < maxInjected && normalizedPreedit.length >= 2) {
             val normKey = getNormKey()
             if (normKey != normalizedPreedit) {
-                index.exactMap[normKey]?.forEach { suggestions += it }
+                index.exactMap[normKey]?.let { matches ->
+                    matches.forEach { suggestions += it }
+                    if (matches.isNotEmpty()) hasDirectLoanwordMatch = true
+                }
             }
-            index.normalizedMap[normKey]?.forEach { suggestions += it }
+            index.normalizedMap[normKey]?.let { matches ->
+                matches.forEach { suggestions += it }
+                if (matches.isNotEmpty()) hasDirectLoanwordMatch = true
+            }
+        }
+
+        // 4b. Loose Katakana variant fallback (strips internal ー/っ and collapses digraph variants, e.g. こんぴゅた -> computer)
+        if (!hasDirectLoanwordMatch && suggestions.size < maxInjected && normalizedPreedit.length >= 4) {
+            val looseKey = normalizeLooseLoanKey(getNormKey())
+            if (looseKey.length >= 3) {
+                index.looseMap[looseKey]?.let { matches ->
+                    matches.forEach { suggestions += it }
+                    if (matches.isNotEmpty()) hasDirectLoanwordMatch = true
+                }
+            }
         }
 
         // 5. Multi-letter alphabet sequence DP decoding (e.g., えーびーしー -> ABC, しーぴーゆー -> CPU)
@@ -591,9 +871,23 @@ object JapaneseEnglishCandidateHelper {
             }
         }
 
-        // 6. Strict prefix completion: requires >= 4 chars AND >= 60% coverage of the target reading,
-        //    and injects at most 2 prefix completions so short inputs like "にん" never spam proper nouns.
-        if (normalizedPreedit.length >= 4 && suggestions.size < maxInjected) {
+        // 5b. Compound Katakana DP segmentation (Proposal 2: e.g. すくりーんれこーだー -> screen recorder, わいやれすまうす -> wireless mouse)
+        if (!hasDirectLoanwordMatch && suggestions.size < maxInjected && normalizedPreedit.length >= 5 &&
+            (loanwordContext || normalizedPreedit.length >= 6)
+        ) {
+            val compoundMatches = segmentCompoundLoanword(normalizedPreedit, index, englishEngine)
+            if (compoundMatches.isNotEmpty()) {
+                compoundMatches.forEach { suggestions += it }
+                hasDirectLoanwordMatch = true
+            }
+        }
+
+        // 6. Frequency-ranked prefix completion (Proposal 3):
+        //    - Standard context: >= 4 chars AND >= 60% reading coverage
+        //    - Strong Katakana loanword context: >= 3 chars AND >= 65% reading coverage (top frequent entries only)
+        val allowPrefixCompletion = normalizedPreedit.length >= 4 ||
+            (loanwordContext && normalizedPreedit.length >= 3)
+        if (allowPrefixCompletion && suggestions.size < maxInjected) {
             val normPrefix = getNormKey()
             val bucket1 = index.prefixBuckets[normalizedPreedit.substring(0, 2)].orEmpty()
             val bucket2 = if (normPrefix.length >= 2 && normPrefix.substring(0, 2) != normalizedPreedit.substring(0, 2)) {
@@ -602,16 +896,19 @@ object JapaneseEnglishCandidateHelper {
                 emptyList()
             }
             val combined = if (bucket2.isEmpty()) bucket1 else (bucket1 + bucket2)
+            val minCoverageTenths = if (normalizedPreedit.length == 3) 65 else 60
+            val maxFreqForShort = if (normalizedPreedit.length == 3) 2000 else Int.MAX_VALUE
             var prefixAdded = 0
             for (entry in combined) {
+                if (entry.freqRank > maxFreqForShort) continue
                 val rawMatches = entry.reading.length > normalizedPreedit.length &&
                     entry.reading.startsWith(normalizedPreedit) &&
-                    normalizedPreedit.length * 10 >= entry.reading.length * 6
+                    normalizedPreedit.length * 100 >= entry.reading.length * minCoverageTenths
                 val normTarget = entry.normalizedReading
-                val normMatches = !rawMatches && normPrefix.length >= 4 &&
+                val normMatches = !rawMatches && normPrefix.length >= 3 &&
                     normTarget.length > normPrefix.length &&
                     normTarget.startsWith(normPrefix) &&
-                    normPrefix.length * 10 >= normTarget.length * 6
+                    normPrefix.length * 100 >= normTarget.length * minCoverageTenths
                 if (rawMatches || normMatches) {
                     val word = entry.words.firstOrNull()
                     if (word != null && suggestions.add(word)) {
@@ -639,7 +936,15 @@ object JapaneseEnglishCandidateHelper {
             }
         if (toAdd.isEmpty()) return baseCandidates
 
-        val insertPos = minOf(if (prioritizeHigh) 2 else 3, baseCandidates.size)
+        // Proposal 3: Context-adaptive insertion position:
+        // - Strong Katakana loanword context + direct/compound match -> slot 2 (right behind #1 Katakana)
+        // - Raw JA_QWERTY English word match -> slot 3
+        // - Ordinary Japanese sentence/word -> slot 4 (never intrudes on top Kanji)
+        val insertPos = when {
+            loanwordContext && hasDirectLoanwordMatch -> minOf(1, baseCandidates.size)
+            prioritizeHigh -> minOf(2, baseCandidates.size)
+            else -> minOf(3, baseCandidates.size)
+        }
         val merged = ArrayList<CandidateItem>(baseCandidates.size + toAdd.size)
         merged.addAll(baseCandidates.subList(0, insertPos))
         merged.addAll(toAdd)

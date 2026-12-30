@@ -193,6 +193,14 @@ class EnglishPredictionEngine(
 
     fun composingWord(): String = synchronized(lock) { currentWord.toString() }
 
+    /**
+     * O(1) dictionary membership check (lock-free against immutable [wordSet]).
+     */
+    fun containsWord(word: String): Boolean {
+        val lower = word.trim().lowercase()
+        return lower.isNotEmpty() && lower in wordSet
+    }
+
     fun appendChar(ch: String): EngineResult {
         loadIfNeeded()
         synchronized(lock) {

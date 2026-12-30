@@ -1,5 +1,6 @@
 package io.github.miniime.keyboard
 
+import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.KeyTouchCalibration
 import io.github.miniime.keyboard.data.LearnedConversionEntity
@@ -24,6 +25,7 @@ import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
 import io.github.miniime.keyboard.ime.ConversionCycler
 import io.github.miniime.keyboard.ime.InputConnectionController
 import io.github.miniime.keyboard.ime.JapaneseEnglishCandidateHelper
+import io.github.miniime.keyboard.ime.JapaneseNumberCandidateHelper
 import io.github.miniime.keyboard.ime.KeyAction
 import io.github.miniime.keyboard.ime.KeyboardLayouts
 import io.github.miniime.keyboard.ime.LiveConversionHelper
@@ -2152,5 +2154,237 @@ class AuditFixesVerificationTest {
         assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("131"))
         assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput(""))
         assertEquals(null, io.github.miniime.keyboard.ui.settings.parseKeyboardHeightPercentInput("abc"))
+    }
+
+    @Test
+    fun katakanaOnlyLoanwordDictLoadsLowercaseAndPreservesProperNouns() {
+        val properFile = java.io.File("src/main/assets/ja_en_proper_dict.tsv")
+        val kataGzFile = java.io.File("src/main/assets/katakana_en_dict.tsv.gz")
+        assertTrue("ja_en_proper_dict.tsv must exist", properFile.exists())
+        assertTrue("katakana_en_dict.tsv.gz must exist", kataGzFile.exists())
+
+        val properCount = properFile.inputStream().use { JapaneseEnglishCandidateHelper.loadFromStream(it) }
+        val kataCount = kataGzFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromGzipStream(it) }
+        assertTrue("Proper dict should load > 2000 entries, got $properCount", properCount > 2000)
+        assertTrue("Katakana dict should load > 25000 entries, got $kataCount", kataCount > 25000)
+
+        // Common Katakana loanwords must default to lowercase
+        val lowercaseChecks = listOf(
+            "こんぴゅーたー" to "computer",
+            "あぷりけーしょん" to "application",
+            "すけじゅーる" to "schedule",
+            "ぱふぉーまんす" to "performance",
+            "えれべーたー" to "elevator",
+            "れすとらん" to "restaurant",
+            "ちょこれーと" to "chocolate",
+            "すとろべりー" to "strawberry",
+            "てくのろじー" to "technology",
+            "まいくろふぉん" to "microphone",
+            "あーきてくちゃ" to "architecture",
+            "しんくろないず" to "synchronize"
+        )
+        for ((reading, expectedWord) in lowercaseChecks) {
+            val res = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+                preedit = reading,
+                rawAscii = "",
+                baseCandidates = listOf(CandidateItem(0, reading))
+            )
+            assertTrue(
+                "Expected '$expectedWord' (lowercase) for '$reading', got ${res.map { it.value }}",
+                res.any { it.value == expectedWord }
+            )
+        }
+
+        // Curated proper nouns preserve proper capitalization at the front of EN suggestions
+        val properChecks = listOf(
+            "ぐーぐる" to "Google",
+            "あんどろいど" to "Android",
+            "ぎっとはぶ" to "GitHub"
+        )
+        for ((reading, expectedProper) in properChecks) {
+            val res = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+                preedit = reading,
+                rawAscii = "",
+                baseCandidates = listOf(CandidateItem(0, reading))
+            )
+            assertEquals(
+                "Proper noun '$expectedProper' must remain top EN candidate for '$reading'",
+                expectedProper,
+                res.firstOrNull { it.annotation == "EN" }?.value
+            )
+        }
+    }
+
+    @Test
+    fun compoundKatakanaDpLooseVariantsAndLoanwordSlot2BoostWorkCleanly() {
+        val properFile = java.io.File("src/main/assets/ja_en_proper_dict.tsv")
+        val kataGzFile = java.io.File("src/main/assets/katakana_en_dict.tsv.gz")
+        properFile.inputStream().use { JapaneseEnglishCandidateHelper.loadFromStream(it) }
+        kataGzFile.inputStream().use { JapaneseEnglishCandidateHelper.loadKatakanaDictFromGzipStream(it) }
+
+        // 1. Loose Katakana variant normalization (omitted internal ー / っ)
+        val looseComputer = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "こんぴゅた",
+            rawAscii = "",
+            baseCandidates = listOf(CandidateItem(0, "コンピュータ"))
+        )
+        assertTrue(
+            "Loose variant 'こんぴゅた' should match 'computer', got ${looseComputer.map { it.value }}",
+            looseComputer.any { it.value == "computer" }
+        )
+
+        // 2. Compound Katakana DP segmentation for unseen multi-word Katakana compounds
+        val wirelessMouse = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "わいやれすまうす",
+            rawAscii = "",
+            baseCandidates = listOf(CandidateItem(0, "ワイヤレスマウス"))
+        )
+        assertTrue(
+            "Compound DP should split 'わいやれすまうす' -> 'wireless mouse', got ${wirelessMouse.map { it.value }}",
+            wirelessMouse.any { it.value == "wireless mouse" }
+        )
+
+        val quickSearch = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "くいっくさーち",
+            rawAscii = "",
+            baseCandidates = listOf(CandidateItem(0, "クイックサーチ"))
+        )
+        assertTrue(
+            "Compound DP should split 'くいっくさーち' -> 'quick search', got ${quickSearch.map { it.value }}",
+            quickSearch.any { it.value == "quick search" }
+        )
+
+        // 3. Context-adaptive slot-2 boost: Katakana top candidate promotes English right to index 1
+        val kataBase = listOf(
+            CandidateItem(0, "コンピューター"),
+            CandidateItem(1, "コンピュータ"),
+            CandidateItem(2, "こんぴゅーたー"),
+            CandidateItem(3, "コンピュタ")
+        )
+        val boosted = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "こんぴゅーたー",
+            rawAscii = "",
+            baseCandidates = kataBase
+        )
+        assertEquals("コンピューター", boosted[0].value)
+        assertEquals("computer", boosted[1].value)
+
+        // Ordinary Japanese keeps English non-intrusive at index 3 (slot 4)
+        val nativeBase = listOf(
+            CandidateItem(0, "ありがとう"),
+            CandidateItem(1, "有難う"),
+            CandidateItem(2, "アリガトウ"),
+            CandidateItem(3, "有り難う")
+        )
+        val nonBoosted = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "ありがとう",
+            rawAscii = "",
+            baseCandidates = nativeBase
+        )
+        assertEquals("ありがとう", nonBoosted[0].value)
+        assertEquals("有難う", nonBoosted[1].value)
+        assertEquals("アリガトウ", nonBoosted[2].value)
+        assertEquals("thank you", nonBoosted[3].value)
+
+        // 4. Frequency-ranked prefix completion
+        val prefixComp = JapaneseEnglishCandidateHelper.injectEnglishAndAlphabetCandidates(
+            preedit = "こんぴゅー",
+            rawAscii = "",
+            baseCandidates = listOf(CandidateItem(0, "コンピュー"))
+        )
+        assertTrue(
+            "Prefix 'こんぴゅー' should suggest 'computer', got ${prefixComp.map { it.value }}",
+            prefixComp.any { it.value == "computer" }
+        )
+    }
+
+    @Test
+    fun japaneseNumberCandidateHelperConvertsNumbersAndRejectsFalsePositives() {
+        val expectedMatches = listOf(
+            "だいいちもん" to "第1問",
+            "だいじゅうにわ" to "第12話",
+            "だいさんかい" to "第3回",
+            "ぜんじゅうもん" to "全10問",
+            "ごごさんじはん" to "午後3時半",
+            "ごぜんじゅうじじゅうごふん" to "午前10時15分",
+            "れいわはちねん" to "令和8年",
+            "さんがついつか" to "3月5日",
+            "じゅうにがつにじゅうごにち" to "12月25日",
+            "いっかいめ" to "1回目",
+            "せんえん" to "1000円",
+            "せんえん" to "1,000円",
+            "ごじゅうぱーせんと" to "50%",
+            "にひゃくぐらむ" to "200g",
+            "みっかかん" to "3日間",
+            "さんてんいちよん" to "3.14",
+            "だいさんしゃ" to "第3者"
+        )
+        for ((reading, expected) in expectedMatches) {
+            val cands = JapaneseNumberCandidateHelper.generateNumberCandidates(reading)
+            assertTrue(
+                "Expected '$expected' for '$reading', got $cands",
+                expected in cands
+            )
+        }
+
+        // Inject places 第1問 cleanly into candidate bar without duplicates
+        val injected = JapaneseNumberCandidateHelper.injectNumberCandidates(
+            preedit = "だいいちもん",
+            baseCandidates = listOf(
+                CandidateItem(0, "第一問"),
+                CandidateItem(1, "だいいちもん")
+            )
+        )
+        assertEquals("第一問", injected[0].value)
+        assertEquals("第1問", injected[1].value)
+
+        // False-positive guard: everyday non-number Japanese words must return empty
+        val falsePositives = listOf(
+            "いちご", "にほん", "いちば", "さんぽ", "しごと", "いっしょ",
+            "せんせい", "まんが", "だいじ", "ぜんぶ", "やくそく", "ごぜん", "ごご"
+        )
+        for (word in falsePositives) {
+            val cands = JapaneseNumberCandidateHelper.generateNumberCandidates(word)
+            assertTrue(
+                "Non-number word '$word' must not produce number candidates, got $cands",
+                cands.isEmpty()
+            )
+        }
+    }
+
+    @Test
+    fun convertKeyBehaviorDefaultsToCandidateCycleAndKeepsScriptCycleForRow2Button() {
+        // Default setting MUST be classic candidate cycling
+        assertEquals(ConvertKeyBehavior.CANDIDATE_CYCLE, ImeSettings().convertKeyBehavior)
+
+        // Candidate cycle skips dedicated top-row AI candidate when 2-tier AI bar is visible
+        // and maps each step back to its exact index inside currentCandidates
+        val candidates = listOf(
+            CandidateItem(-30000, "今日は晴れ", reading = "きょうははれ", annotation = "AI", isSynthetic = true),
+            CandidateItem(0, "今日は晴れ", reading = "きょうははれ"),
+            CandidateItem(1, "きょうは晴れ", reading = "きょうははれ"),
+            CandidateItem(2, "今日ははれ", reading = "きょうははれ"),
+            CandidateItem(3, "きょうははれ", reading = "きょうははれ")
+        )
+        val stepsWithDedicatedAi = ConversionCycler.buildCandidateCycle(
+            candidates = candidates,
+            skipDedicatedAiRow = true
+        )
+        assertEquals(
+            listOf("今日は晴れ", "きょうは晴れ", "今日ははれ", "きょうははれ"),
+            stepsWithDedicatedAi.map { it.value }
+        )
+        // Crucial: candidateIndex points to the non-AI Row-1 item (index 1, NOT AI index 0)
+        assertEquals(listOf(1, 2, 3, 4), stepsWithDedicatedAi.map { it.candidateIndex })
+
+        // Script cycle (used unconditionally by 2nd-row right-end button & SCRIPT_CYCLE option)
+        val scriptSteps = ConversionCycler.buildCycle(
+            preedit = "あいう",
+            candidates = emptyList()
+        )
+        assertEquals(
+            listOf("あいう", "アイウ", "aiu", "AIU", "ｱｲｳ"),
+            scriptSteps.map { it.value }
+        )
     }
 }

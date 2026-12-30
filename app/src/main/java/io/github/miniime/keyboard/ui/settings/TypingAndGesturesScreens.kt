@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
 import io.github.miniime.keyboard.data.SearchEnginePreset
@@ -193,6 +194,36 @@ fun TypingSettingsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "変換キーの動作",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ConvertKeyBehavior.entries.forEach { behavior ->
+                            FilterChip(
+                                selected = settings.convertKeyBehavior == behavior,
+                                onClick = { onUpdate { it.copy(convertKeyBehavior = behavior) } },
+                                label = { Text(behavior.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "※ 変換欄2段目右端の変換ボタンは設定に関わらず常に文字種切替（ひらがな→カタカナ→英字→半角カナ）として動作します",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             item {
                 SwitchSettingRow(

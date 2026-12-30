@@ -58,6 +58,34 @@ object ConversionCycler {
     }
 
     /**
+     * Builds a classic conversion-candidate cycle over the visible Row-1 candidates.
+     * When [skipDedicatedAiRow] is true, skips the dedicated top-row `"AI"` candidate so every
+     * step maps to a visible chip in Row 1 (falling back to all candidates if none remain).
+     */
+    fun buildCandidateCycle(
+        candidates: List<CandidateItem>,
+        skipDedicatedAiRow: Boolean = false
+    ): List<ConvertCycleStep> {
+        if (candidates.isEmpty()) return emptyList()
+
+        val filtered = if (skipDedicatedAiRow) {
+            candidates.withIndex().filter { it.value.annotation != "AI" }
+                .ifEmpty { candidates.withIndex().toList() }
+        } else {
+            candidates.withIndex().toList()
+        }
+
+        val steps = ArrayList<ConvertCycleStep>(filtered.size)
+        val seen = HashSet<String>(filtered.size)
+        for ((idx, cand) in filtered) {
+            if (cand.value.isNotEmpty() && seen.add(cand.value)) {
+                steps += ConvertCycleStep(value = cand.value, candidateIndex = idx)
+            }
+        }
+        return steps
+    }
+
+    /**
      * Converts [steps] into Row-1 [CandidateItem]s shown exclusively during 変換 key cycling.
      * Strips `"AI"` annotation when reusing an existing candidate so 2-tier AI filtering never hides it.
      */

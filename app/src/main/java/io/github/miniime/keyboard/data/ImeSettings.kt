@@ -26,6 +26,12 @@ enum class JapaneseKeyboardLayout(val label: String) {
 }
 
 @Serializable
+enum class ConvertKeyBehavior(val label: String) {
+    CANDIDATE_CYCLE("通常変換（候補を順に選択）"),
+    SCRIPT_CYCLE("文字種切替（ひらがな→カタカナ…）")
+}
+
+@Serializable
 enum class OneHandedMode {
     OFF,
     LEFT,
@@ -130,6 +136,7 @@ data class ImeSettings(
     val flickIndicatorLengthRatio: Float = 0.50f,
     val emojiCandidatesEnabled: Boolean = true,
     val jaEnglishCandidatesEnabled: Boolean = true,
+    val convertKeyBehavior: ConvertKeyBehavior = ConvertKeyBehavior.CANDIDATE_CYCLE,
     val jaHalfWidthSpace: Boolean = false,
     val autoCursorInsideBrackets: Boolean = true,
     val liveConversionEnabled: Boolean = true,
