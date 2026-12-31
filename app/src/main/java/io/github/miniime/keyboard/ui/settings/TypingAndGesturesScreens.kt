@@ -79,6 +79,7 @@ import androidx.compose.ui.zIndex
 import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
+import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.SearchEnginePreset
 import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
@@ -412,6 +413,7 @@ fun TypingSettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GboardWuGesturesScreen(
     settings: ImeSettings,
@@ -490,6 +492,53 @@ fun GboardWuGesturesScreen(
                     checked = settings.candidateBarSwipeDownDismiss,
                     onCheckedChange = { v -> onUpdate { it.copy(candidateBarSwipeDownDismiss = v) } }
                 )
+            }
+
+            item { HorizontalDivider(); SectionHeader("実験的機能（12キー濁音・半濁音）") }
+            item {
+                SwitchSettingRow(
+                    title = "長押しで濁音・半濁音",
+                    subtitle = "12キーのタップ・フリック後に押し続けると濁音、は行はさらに押し続けると半濁音を入力します",
+                    checked = settings.experimentalLongPressDakutenEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(experimentalLongPressDakutenEnabled = v) } }
+                )
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "フリック後のジェスチャーで濁音・半濁音",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PostFlickDakutenMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.experimentalPostFlickDakutenMode == mode,
+                                onClick = { onUpdate { it.copy(experimentalPostFlickDakutenMode = mode) } },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (settings.experimentalPostFlickDakutenMode) {
+                            PostFlickDakutenMode.OFF ->
+                                "12キーでフリックした直後に指を離さず追加ジェスチャーを行うことで、゛゜キーを押さずに濁音・半濁音を入力できる実験的機能です。"
+                            PostFlickDakutenMode.CIRCULAR_TURN ->
+                                "フリック後に指を右回り（時計回り）に回すと濁音、左回り（反時計回り）に回すと半濁音を入力します（は行以外は左右どちらでも濁音）。"
+                            PostFlickDakutenMode.PERPENDICULAR_SLIDE ->
+                                "上下フリック後は右スライドで濁音・左スライドで半濁音、左右フリック後は上スライドで濁音・下スライドで半濁音を入力します（は行以外はどちらでも濁音）。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }

@@ -1,5 +1,11 @@
 package io.github.miniime.keyboard.engine
 
+enum class KanaVoicingModifier {
+    NONE,
+    DAKUTEN,
+    HANDAKUTEN
+}
+
 /**
  * 12-key Japanese flick/toggle mappings, dakuten/handakuten/small-kana modifiers,
  * and complete Romaji-to-Hiragana conversion tables.
@@ -96,6 +102,43 @@ object FlickAndRomajiTables {
     )
 
     fun toggleKanaModifier(ch: Char): Char? = modifierCycleMap[ch]
+
+    private val dakutenMap: Map<Char, Char> = mapOf(
+        'う' to 'ゔ',
+        'か' to 'が', 'き' to 'ぎ', 'く' to 'ぐ', 'け' to 'げ', 'こ' to 'ご',
+        'さ' to 'ざ', 'し' to 'じ', 'す' to 'ず', 'せ' to 'ぜ', 'そ' to 'ぞ',
+        'た' to 'だ', 'ち' to 'ぢ', 'つ' to 'づ', 'て' to 'で', 'と' to 'ど',
+        'は' to 'ば', 'ひ' to 'び', 'ふ' to 'ぶ', 'へ' to 'べ', 'ほ' to 'ぼ'
+    )
+
+    private val handakutenMap: Map<Char, Char> = mapOf(
+        'は' to 'ぱ', 'ひ' to 'ぴ', 'ふ' to 'ぷ', 'へ' to 'ぺ', 'ほ' to 'ぽ'
+    )
+
+    fun toDakuten(ch: String): String? {
+        if (ch.length != 1) return null
+        return dakutenMap[ch[0]]?.toString()
+    }
+
+    fun toHandakuten(ch: String): String? {
+        if (ch.length != 1) return null
+        return handakutenMap[ch[0]]?.toString()
+    }
+
+    fun hasDakuten(ch: String): Boolean = ch.length == 1 && ch[0] in dakutenMap
+
+    fun hasHandakuten(ch: String): Boolean = ch.length == 1 && ch[0] in handakutenMap
+
+    /**
+     * Applies [modifier] to a single base 12-key hiragana character.
+     * For rows without handakuten (か/さ/た/う), HANDAKUTEN gracefully falls back to dakuten
+     * so directional post-flick gestures feel intuitive on every voiceless kana row.
+     */
+    fun applyVoicing(baseChar: String, modifier: KanaVoicingModifier): String = when (modifier) {
+        KanaVoicingModifier.NONE -> baseChar
+        KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar) ?: baseChar
+        KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toDakuten(baseChar) ?: baseChar
+    }
 
     fun hiraganaToKatakana(input: String): String = buildString(input.length) {
         for (c in input) {

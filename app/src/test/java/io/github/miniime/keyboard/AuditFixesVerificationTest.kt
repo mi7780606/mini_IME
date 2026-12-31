@@ -5,6 +5,7 @@ import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.KeyTouchCalibration
 import io.github.miniime.keyboard.data.LearnedConversionEntity
 import io.github.miniime.keyboard.data.MiniImeBackupPayload
+import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.RecommendedAiModelCatalog
 import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
@@ -15,7 +16,9 @@ import io.github.miniime.keyboard.data.ZenzaiPromptFormat
 import io.github.miniime.keyboard.engine.CandidateItem
 import io.github.miniime.keyboard.engine.EnglishPredictionEngine
 import io.github.miniime.keyboard.engine.FallbackJapaneseEngine
+import io.github.miniime.keyboard.engine.FlickAndRomajiTables
 import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaVoicingModifier
 import io.github.miniime.keyboard.engine.KeyboardInputMode
 import io.github.miniime.keyboard.engine.LearningEngine
 import io.github.miniime.keyboard.engine.UserDictWord
@@ -31,6 +34,7 @@ import io.github.miniime.keyboard.ime.KeyboardLayouts
 import io.github.miniime.keyboard.ime.LiveConversionHelper
 import io.github.miniime.keyboard.ime.LiveMirrorSegmentHelper
 import io.github.miniime.keyboard.ime.MiniImeService
+import io.github.miniime.keyboard.ime.PostFlickDakutenTracker
 import io.github.miniime.keyboard.ime.ShiftState
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
@@ -2508,5 +2512,154 @@ class AuditFixesVerificationTest {
         assertEquals(2, decoded.userDictionary.size)
         assertFalse(decoded.userDictionary[0].applyToLiveConversion)
         assertTrue(decoded.userDictionary[1].applyToLiveConversion)
+    }
+
+    @Test
+    fun experimentalFlickDakutenTablesAndDefaultSettings() {
+        // Experimental dakuten features MUST default to OFF
+        val defaults = ImeSettings()
+        assertFalse(defaults.experimentalLongPressDakutenEnabled)
+        assertEquals(PostFlickDakutenMode.OFF, defaults.experimentalPostFlickDakutenMode)
+
+        // Dakuten / handakuten mappings across all rows
+        assertEquals("が", FlickAndRomajiTables.applyVoicing("か", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぎ", FlickAndRomajiTables.applyVoicing("き", KanaVoicingModifier.HANDAKUTEN)) // non-は falls back to dakuten
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゔ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ば", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぱ", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぴ", FlickAndRomajiTables.applyVoicing("ひ", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぷ", FlickAndRomajiTables.applyVoicing("ふ", KanaVoicingModifier.HANDAKUTEN))
+
+        // Non-voicable characters stay unchanged
+        assertFalse(FlickAndRomajiTables.hasDakuten("あ"))
+        assertFalse(FlickAndRomajiTables.hasDakuten("な"))
+        assertFalse(FlickAndRomajiTables.hasHandakuten("か"))
+        assertTrue(FlickAndRomajiTables.hasHandakuten("ほ"))
+        assertEquals("な", FlickAndRomajiTables.applyVoicing("な", KanaVoicingModifier.DAKUTEN))
+        assertEquals("い", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.HANDAKUTEN))
+    }
+
+    @Test
+    fun experimentalPostFlickCircularTurnDetectsClockwiseAndCounterClockwise() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // 1) Flick UP (ふ), then orbit CLOCKWISE (右回り) -> DAKUTEN (ぶ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-28f))
+        assertTrue(tracker.isLocked)
+        val cwSteps = listOf(
+            px(10f) to px(-26f),
+            px(20f) to px(-20f),
+            px(26f) to px(-10f)
+        )
+        var lastRes = PostFlickDakutenTracker.UpdateResult()
+        for ((x, y) in cwSteps) {
+            lastRes = tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertFalse(lastRes.unlockedToCenter)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // 2) Flick LEFT (ひ), then orbit COUNTER-CLOCKWISE (左回り) -> HANDAKUTEN (ぴ)
+        tracker.lock(FlickDirection.LEFT, px(-28f), px(0f))
+        val ccwSteps = listOf(
+            px(-26f) to px(10f),
+            px(-20f) to px(20f),
+            px(-10f) to px(26f)
+        )
+        for ((x, y) in ccwSteps) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(FlickDirection.LEFT, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 3) Compact clockwise loop at the tip of an UP flick -> DAKUTEN
+        tracker.lock(FlickDirection.UP, px(0f), px(-30f))
+        val tipLoop = listOf(
+            px(9f) to px(-35f),
+            px(15f) to px(-28f),
+            px(12f) to px(-19f),
+            px(3f) to px(-18f)
+        )
+        for ((x, y) in tipLoop) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // 4) Straight UP flick with tiny jitter and straight-back recoil -> stays NONE (no false trigger)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        val straightRecoil = listOf(
+            px(1f) to px(-34f),
+            px(-1f) to px(-40f),
+            px(0f) to px(-28f),
+            px(0f) to px(-16f)
+        )
+        for ((x, y) in straightRecoil) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // 5) Returning all the way back to touch-down center unlocks back to CENTER
+        val backToCenter = tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, px(2f), px(-3f), density, 23f)
+        assertTrue(backToCenter.unlockedToCenter)
+        assertFalse(tracker.isLocked)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalPostFlickPerpendicularSlideDetectsAllFourAxesAndIgnoresAngledStraightFlicks() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // 1) UP flick (ふ) -> RIGHT slide = DAKUTEN (ぶ), return = NONE, LEFT slide = HANDAKUTEN (ぷ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(2f), px(-34f), density, 23f) // straight outward advances apex
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(24f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        // Slide back to apex line -> clears back to NONE
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(4f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        // Slide LEFT -> HANDAKUTEN
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-22f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 2) DOWN flick (ほ) -> RIGHT slide = DAKUTEN (ぼ), LEFT slide = HANDAKUTEN (ぽ)
+        tracker.lock(FlickDirection.DOWN, px(0f), px(26f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(22f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-22f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 3) LEFT flick (ひ) -> UP slide = DAKUTEN (び), DOWN slide = HANDAKUTEN (ぴ)
+        tracker.lock(FlickDirection.LEFT, px(-26f), px(0f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-22f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(22f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 4) RIGHT flick (へ) -> UP slide = DAKUTEN (べ), DOWN slide = HANDAKUTEN (ぺ)
+        tracker.lock(FlickDirection.RIGHT, px(26f), px(0f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(-22f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(22f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 5) Naturally angled (~22°) straight flick UP-RIGHT stays NONE because apex tracks the straight ray!
+        tracker.lock(FlickDirection.UP, px(8f), px(-22f))
+        val angledStraight = listOf(
+            px(11f) to px(-30f),
+            px(15f) to px(-40f),
+            px(19f) to px(-50f),
+            px(23f) to px(-60f)
+        )
+        for ((x, y) in angledStraight) {
+            tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
     }
 }

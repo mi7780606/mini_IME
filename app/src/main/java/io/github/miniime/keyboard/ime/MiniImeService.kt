@@ -3821,8 +3821,14 @@ class MiniImeService : InputMethodService() {
             flushPendingEnterCommitBeforeNextInput()
             commitFocusedCandidateIfCycling()
             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
-            val ch = group.charFor(direction)
-            if (ch.isEmpty()) return
+            val rawChar = group.charFor(direction)
+            if (rawChar.isEmpty()) return
+            val ch = if (meta.voicingModifier != io.github.miniime.keyboard.engine.KanaVoicingModifier.NONE) {
+                FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier)
+            } else {
+                rawChar
+            }
+            val appliedVoicing = ch != rawChar
             if (!isEffectivelyPrivate() && (settings.autoHitboxCalibrationEnabled || settings.autoFlickAngleCalibrationEnabled)) {
                 pendingTouchCalSamples.addLast(
                     PendingTouchCalSample(
@@ -3847,10 +3853,10 @@ class MiniImeService : InputMethodService() {
             }
             val result = app.engineManager.japanese().inputText(
                 text = ch,
-                isToggleTap = isTap && !settings.jaFlickOnly,
-                keyCodeHint = group.mozcKeyCodeFor(direction)?.code,
+                isToggleTap = !appliedVoicing && isTap && !settings.jaFlickOnly,
+                keyCodeHint = if (appliedVoicing) null else group.mozcKeyCodeFor(direction)?.code,
                 precedingText = lastCommittedContext,
-                probableKeys = if (settings.spatialTypoCorrectionEnabled) meta.probableKeys else emptyList()
+                probableKeys = if (!appliedVoicing && settings.spatialTypoCorrectionEnabled) meta.probableKeys else emptyList()
             )
             applyEngineResult(result)
         }

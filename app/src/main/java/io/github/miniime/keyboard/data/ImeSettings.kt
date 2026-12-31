@@ -32,6 +32,13 @@ enum class ConvertKeyBehavior(val label: String) {
 }
 
 @Serializable
+enum class PostFlickDakutenMode(val label: String) {
+    OFF("オフ"),
+    CIRCULAR_TURN("指を回す（右回り・左回り）"),
+    PERPENDICULAR_SLIDE("直交スライド（上下↔左右）")
+}
+
+@Serializable
 enum class OneHandedMode {
     OFF,
     LEFT,
@@ -192,6 +199,10 @@ data class ImeSettings(
     val longPressEditShortcuts: Boolean = false,
     val toolbarEditKeysEnabled: Boolean = false,
     val candidateBarSwipeDownDismiss: Boolean = false,
+
+    // --- Experimental 12-Key Dakuten / Handakuten Gestures (default OFF) ---
+    val experimentalLongPressDakutenEnabled: Boolean = false,
+    val experimentalPostFlickDakutenMode: PostFlickDakutenMode = PostFlickDakutenMode.OFF,
 
     // --- Toolbar & Utilities (all toggleable) ---
     val toolbarItems: List<ToolbarActionId> = defaultToolbarItems(),

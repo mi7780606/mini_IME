@@ -1,0 +1,302 @@
+package io.github.miniime.keyboard.ime
+
+import io.github.miniime.keyboard.data.PostFlickDakutenMode
+import io.github.miniime.keyboard.data.TouchCalibrationStore
+import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaVoicingModifier
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+
+/**
+ * Pure-Kotlin gesture detector for experimental 12-key post-flick dakuten / handakuten input:
+ * 1. [PostFlickDakutenMode.CIRCULAR_TURN]:
+ *    After flicking to a non-center character, turning the finger clockwise (右回り) applies
+ *    DAKUTEN and counter-clockwise (左回り) applies HANDAKUTEN (or DAKUTEN on non-は rows).
+ *    Supports both orbiting around the key center AND drawing a compact circular curve at the flick tip.
+ * 2. [PostFlickDakutenMode.PERPENDICULAR_SLIDE]:
+ *    After flicking UP/DOWN, sliding RIGHT applies DAKUTEN and LEFT applies HANDAKUTEN.
+ *    After flicking LEFT/RIGHT, sliding UP applies DAKUTEN and DOWN applies HANDAKUTEN.
+ *    Uses dynamic apex tracking along the initial flick ray so naturally angled straight flicks
+ *    never false-trigger perpendicular slides.
+ */
+object FlickDakutenGesturePhysics {
+    const val LONG_PRESS_DAKUTEN_MS = 320L
+    const val LONG_PRESS_HANDAKUTEN_STAGE2_MS = 340L
+    const val LONG_PRESS_STILL_TOLERANCE_DP = 10f
+
+    const val CIRCULAR_MIN_RADIUS_DP = 12f
+    const val CIRCULAR_ENTER_ANGLE_DEG = 46f
+    const val CIRCULAR_EXIT_ANGLE_DEG = 20f
+    const val CIRCULAR_MIN_ARC_DP = 16f
+
+    const val CIRCULAR_TANGENT_STEP_DP = 6f
+    const val CIRCULAR_TANGENT_ENTER_DEG = 105f
+    const val CIRCULAR_TANGENT_EXIT_DEG = 50f
+    const val CIRCULAR_TANGENT_MIN_PATH_DP = 26f
+    const val CIRCULAR_TANGENT_MIN_PERP_DP = 11f
+    const val CIRCULAR_TANGENT_MAX_SINGLE_TURN_DEG = 135f
+
+    const val SLIDE_ENTER_DP = 20f
+    const val SLIDE_EXIT_DP = 9f
+    const val SLIDE_APEX_MAX_SLOPE = 0.65f
+    const val SLIDE_APEX_MAX_DRIFT_DP = 12f
+}
+
+class PostFlickDakutenTracker {
+
+    data class UpdateResult(
+        val unlockedToCenter: Boolean = false,
+        val voicing: KanaVoicingModifier = KanaVoicingModifier.NONE,
+        val voicingChanged: Boolean = false
+    )
+
+    var lockedDirection: FlickDirection = FlickDirection.CENTER
+        private set
+    var voicing: KanaVoicingModifier = KanaVoicingModifier.NONE
+        private set
+
+    val isLocked: Boolean
+        get() = lockedDirection != FlickDirection.CENTER
+
+    private var lockX: Float = 0f
+    private var lockY: Float = 0f
+    private var apexX: Float = 0f
+    private var apexY: Float = 0f
+    private var lastX: Float = 0f
+    private var lastY: Float = 0f
+
+    // Circular turn state (origin-orbit + polyline tangent-turn)
+    private var prevOriginAngleDeg: Float = 0f
+    private var hasOriginAngle: Boolean = false
+    private var accumulatedOriginAngleDeg: Float = 0f
+    private var tangentialArcDp: Float = 0f
+
+    private var polyAnchorX: Float = 0f
+    private var polyAnchorY: Float = 0f
+    private var prevSegAngleDeg: Float = 0f
+    private var accumulatedTangentTurnDeg: Float = 0f
+    private var postLockPathDp: Float = 0f
+    private var maxPerpFromRayDp: Float = 0f
+
+    fun reset() {
+        lockedDirection = FlickDirection.CENTER
+        voicing = KanaVoicingModifier.NONE
+        lockX = 0f
+        lockY = 0f
+        apexX = 0f
+        apexY = 0f
+        lastX = 0f
+        lastY = 0f
+        prevOriginAngleDeg = 0f
+        hasOriginAngle = false
+        accumulatedOriginAngleDeg = 0f
+        tangentialArcDp = 0f
+        polyAnchorX = 0f
+        polyAnchorY = 0f
+        prevSegAngleDeg = 0f
+        accumulatedTangentTurnDeg = 0f
+        postLockPathDp = 0f
+        maxPerpFromRayDp = 0f
+    }
+
+    /**
+     * Locks the post-flick tracker onto [direction] at the unrotated displacement ([rotDxPx], [rotDyPx])
+     * from touch-down.
+     */
+    fun lock(direction: FlickDirection, rotDxPx: Float, rotDyPx: Float) {
+        reset()
+        if (direction == FlickDirection.CENTER) return
+        lockedDirection = direction
+        lockX = rotDxPx
+        lockY = rotDyPx
+        apexX = rotDxPx
+        apexY = rotDyPx
+        lastX = rotDxPx
+        lastY = rotDyPx
+        polyAnchorX = rotDxPx
+        polyAnchorY = rotDyPx
+
+        val initAngleDeg = Math.toDegrees(atan2(rotDyPx.toDouble(), rotDxPx.toDouble())).toFloat()
+        prevOriginAngleDeg = initAngleDeg
+        hasOriginAngle = true
+        prevSegAngleDeg = initAngleDeg
+    }
+
+    /**
+     * Updates the tracker with the current unrotated displacement ([rotDxPx], [rotDyPx]) from touch-down.
+     */
+    fun update(
+        mode: PostFlickDakutenMode,
+        rotDxPx: Float,
+        rotDyPx: Float,
+        density: Float,
+        baseThresholdDp: Float
+    ): UpdateResult {
+        if (!isLocked || mode == PostFlickDakutenMode.OFF) {
+            return UpdateResult(unlockedToCenter = false, voicing = voicing, voicingChanged = false)
+        }
+        val safeDensity = density.coerceAtLeast(1f)
+        val distDp = hypot((rotDxPx / safeDensity).toDouble(), (rotDyPx / safeDensity).toDouble()).toFloat()
+
+        // Allow cleanly backing out to CENTER if the user deliberately returns to the touch-down center
+        val unlockRadiusDp = if (voicing == KanaVoicingModifier.NONE) {
+            (baseThresholdDp * 0.45f).coerceIn(7f, 11f)
+        } else {
+            (baseThresholdDp * 0.30f).coerceIn(5.5f, 8f)
+        }
+        if (distDp < unlockRadiusDp) {
+            val prev = voicing
+            reset()
+            return UpdateResult(
+                unlockedToCenter = true,
+                voicing = KanaVoicingModifier.NONE,
+                voicingChanged = prev != KanaVoicingModifier.NONE
+            )
+        }
+
+        val prevVoicing = voicing
+        val nextVoicing = when (mode) {
+            PostFlickDakutenMode.CIRCULAR_TURN -> evaluateCircularTurn(rotDxPx, rotDyPx, distDp, safeDensity)
+            PostFlickDakutenMode.PERPENDICULAR_SLIDE -> evaluatePerpendicularSlide(rotDxPx, rotDyPx, safeDensity)
+            PostFlickDakutenMode.OFF -> KanaVoicingModifier.NONE
+        }
+        lastX = rotDxPx
+        lastY = rotDyPx
+        voicing = nextVoicing
+        return UpdateResult(
+            unlockedToCenter = false,
+            voicing = nextVoicing,
+            voicingChanged = nextVoicing != prevVoicing
+        )
+    }
+
+    private fun evaluateCircularTurn(
+        rotDxPx: Float,
+        rotDyPx: Float,
+        distDp: Float,
+        safeDensity: Float
+    ): KanaVoicingModifier {
+        // 1) Orbit angle around touch-down origin (Android screen coords: +X right, +Y down => +angle is clockwise / 右回り)
+        if (distDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_RADIUS_DP) {
+            val curAngleDeg = Math.toDegrees(atan2(rotDyPx.toDouble(), rotDxPx.toDouble())).toFloat()
+            if (hasOriginAngle) {
+                val deltaDeg = TouchCalibrationStore.normalizeAngleDeltaDeg(curAngleDeg - prevOriginAngleDeg)
+                accumulatedOriginAngleDeg = (accumulatedOriginAngleDeg + deltaDeg).coerceIn(-180f, 180f)
+                tangentialArcDp += distDp * abs(Math.toRadians(deltaDeg.toDouble())).toFloat()
+            }
+            prevOriginAngleDeg = curAngleDeg
+            hasOriginAngle = true
+        }
+
+        // 2) Decimated polyline tangent-turn (handles compact clockwise/counter-clockwise loops at flick tip)
+        val perpFromLockRayDp = when (lockedDirection) {
+            FlickDirection.UP, FlickDirection.DOWN -> abs(rotDxPx - lockX) / safeDensity
+            FlickDirection.LEFT, FlickDirection.RIGHT -> abs(rotDyPx - lockY) / safeDensity
+            FlickDirection.CENTER -> 0f
+        }
+        maxPerpFromRayDp = max(maxPerpFromRayDp, perpFromLockRayDp)
+
+        val stepX = rotDxPx - polyAnchorX
+        val stepY = rotDyPx - polyAnchorY
+        val stepDp = hypot((stepX / safeDensity).toDouble(), (stepY / safeDensity).toDouble()).toFloat()
+        if (stepDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_STEP_DP) {
+            postLockPathDp += stepDp
+            val segAngleDeg = Math.toDegrees(atan2(stepY.toDouble(), stepX.toDouble())).toFloat()
+            val turnDeg = TouchCalibrationStore.normalizeAngleDeltaDeg(segAngleDeg - prevSegAngleDeg)
+            // Guard against pure ~180° straight-back recoil being misread as a circular turn
+            if (abs(turnDeg) <= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MAX_SINGLE_TURN_DEG) {
+                accumulatedTangentTurnDeg = (accumulatedTangentTurnDeg + turnDeg).coerceIn(-270f, 270f)
+            }
+            prevSegAngleDeg = segAngleDeg
+            polyAnchorX = rotDxPx
+            polyAnchorY = rotDyPx
+        }
+
+        val orbitCw = accumulatedOriginAngleDeg >= FlickDakutenGesturePhysics.CIRCULAR_ENTER_ANGLE_DEG &&
+            tangentialArcDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_ARC_DP
+        val orbitCcw = accumulatedOriginAngleDeg <= -FlickDakutenGesturePhysics.CIRCULAR_ENTER_ANGLE_DEG &&
+            tangentialArcDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_ARC_DP
+
+        val loopCw = accumulatedTangentTurnDeg >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_ENTER_DEG &&
+            postLockPathDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PATH_DP &&
+            maxPerpFromRayDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PERP_DP
+        val loopCcw = accumulatedTangentTurnDeg <= -FlickDakutenGesturePhysics.CIRCULAR_TANGENT_ENTER_DEG &&
+            postLockPathDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PATH_DP &&
+            maxPerpFromRayDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PERP_DP
+
+        return when {
+            orbitCw || loopCw -> KanaVoicingModifier.DAKUTEN
+            orbitCcw || loopCcw -> KanaVoicingModifier.HANDAKUTEN
+            voicing == KanaVoicingModifier.DAKUTEN &&
+                accumulatedOriginAngleDeg < FlickDakutenGesturePhysics.CIRCULAR_EXIT_ANGLE_DEG &&
+                accumulatedTangentTurnDeg < FlickDakutenGesturePhysics.CIRCULAR_TANGENT_EXIT_DEG -> {
+                KanaVoicingModifier.NONE
+            }
+            voicing == KanaVoicingModifier.HANDAKUTEN &&
+                accumulatedOriginAngleDeg > -FlickDakutenGesturePhysics.CIRCULAR_EXIT_ANGLE_DEG &&
+                accumulatedTangentTurnDeg > -FlickDakutenGesturePhysics.CIRCULAR_TANGENT_EXIT_DEG -> {
+                KanaVoicingModifier.NONE
+            }
+            else -> voicing
+        }
+    }
+
+    private fun evaluatePerpendicularSlide(
+        rotDxPx: Float,
+        rotDyPx: Float,
+        safeDensity: Float
+    ): KanaVoicingModifier {
+        val dxStep = rotDxPx - lastX
+        val dyStep = rotDyPx - lastY
+
+        return when (lockedDirection) {
+            FlickDirection.UP, FlickDirection.DOWN -> {
+                val isOutward = if (lockedDirection == FlickDirection.UP) rotDyPx < apexY else rotDyPx > apexY
+                var perpDp = (rotDxPx - apexX) / safeDensity
+                if (voicing == KanaVoicingModifier.NONE &&
+                    isOutward &&
+                    abs(dxStep) < abs(dyStep) * FlickDakutenGesturePhysics.SLIDE_APEX_MAX_SLOPE &&
+                    abs(perpDp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
+                ) {
+                    apexX = rotDxPx
+                    apexY = rotDyPx
+                    perpDp = 0f
+                }
+                // Vertical flick -> Right slide (+X) = DAKUTEN, Left slide (-X) = HANDAKUTEN
+                when {
+                    perpDp >= FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.DAKUTEN
+                    perpDp <= -FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.HANDAKUTEN
+                    voicing == KanaVoicingModifier.DAKUTEN && perpDp < FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
+                    voicing == KanaVoicingModifier.HANDAKUTEN && perpDp > -FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
+                    else -> voicing
+                }
+            }
+
+            FlickDirection.LEFT, FlickDirection.RIGHT -> {
+                val isOutward = if (lockedDirection == FlickDirection.LEFT) rotDxPx < apexX else rotDxPx > apexX
+                var perpDp = (rotDyPx - apexY) / safeDensity
+                if (voicing == KanaVoicingModifier.NONE &&
+                    isOutward &&
+                    abs(dyStep) < abs(dxStep) * FlickDakutenGesturePhysics.SLIDE_APEX_MAX_SLOPE &&
+                    abs(perpDp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
+                ) {
+                    apexX = rotDxPx
+                    apexY = rotDyPx
+                    perpDp = 0f
+                }
+                // Horizontal flick -> Up slide (-Y) = DAKUTEN, Down slide (+Y) = HANDAKUTEN
+                when {
+                    perpDp <= -FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.DAKUTEN
+                    perpDp >= FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.HANDAKUTEN
+                    voicing == KanaVoicingModifier.DAKUTEN && perpDp > -FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
+                    voicing == KanaVoicingModifier.HANDAKUTEN && perpDp < FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
+                    else -> voicing
+                }
+            }
+
+            FlickDirection.CENTER -> KanaVoicingModifier.NONE
+        }
+    }
+}

@@ -525,7 +525,7 @@ private fun SettingsHomeScreen(
                         NavMenuRow(
                             icon = Icons.Default.Gesture,
                             title = "ジェスチャー・ショートカット",
-                            subtitle = "スペースバーカーソル移動・スワイプ削除・長押し編集ショートカット",
+                            subtitle = "スペースバーカーソル移動・スワイプ削除・長押し編集・フリック濁音（実験的）",
                             onClick = { onNavigate("gestures") }
                         )
                         HorizontalDivider()
