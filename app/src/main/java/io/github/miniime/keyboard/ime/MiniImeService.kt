@@ -396,22 +396,26 @@ class MiniImeService : InputMethodService() {
                     // (Hiragana -> Katakana -> Romaji lower -> Romaji upper -> Half-width Katakana)
                     performConvertCycle(forceScriptCycle = true)
                 }
-                override fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int) {
+                override fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int, extendSelection: Boolean) {
                     if (currentPreedit.isNotEmpty()) return
                     lastCommittedContext = ""
                     val moved = icController.moveCursor(
                         ic = currentInputConnection,
                         dx = dxSteps,
                         dy = dySteps,
+                        extendSelection = extendSelection || icController.selectionModeActive,
                         editorInfo = currentInputEditorInfo
                     )
                     if (moved) {
                         triggerHaptic(false)
                     }
                 }
-                override fun onAiRowTrackpadStateChanged(active: Boolean) {
+                override fun onAiRowTrackpadStateChanged(active: Boolean, selectionMode: Boolean) {
                     if (active) {
                         icController.beginCursorSession(currentInputConnection)
+                        if (selectionMode) {
+                            triggerHaptic(false)
+                        }
                     } else {
                         icController.endCursorSession()
                     }

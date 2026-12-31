@@ -158,6 +158,7 @@ class SettingsRepository(private val context: Context) {
             oneHandedWidthRatio = s.oneHandedWidthRatio.coerceIn(0.65f, 0.95f),
             hapticStrengthMs = s.hapticStrengthMs.coerceIn(1, 60),
             trackpadSensitivityDp = s.trackpadSensitivityDp.coerceIn(6f, 36f),
+            aiRowTrackpadSensitivityDp = s.aiRowTrackpadSensitivityDp.coerceIn(6f, 36f),
             clipboardMaxItems = s.clipboardMaxItems.coerceIn(5, 500),
             clipboardRetentionHours = if (s.clipboardRetentionHours <= 0) -1 else s.clipboardRetentionHours.coerceIn(1, 8760),
             clipboardMaxCharsPerItem = s.clipboardMaxCharsPerItem.coerceIn(50, 20000),

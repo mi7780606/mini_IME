@@ -2609,45 +2609,57 @@ class AuditFixesVerificationTest {
     }
 
     @Test
-    fun experimentalPostFlickPerpendicularSlideDetectsAllFourAxesAndIgnoresAngledStraightFlicks() {
+    fun experimentalPostFlickPerpendicularSlideRequiresRoundTripForDakutenAndTwoForHandakuten() {
         val density = 3f
         val px = { dp: Float -> dp * density }
         val tracker = PostFlickDakutenTracker()
 
-        // 1) UP flick (ふ) -> RIGHT slide = DAKUTEN (ぶ), return = NONE, LEFT slide = HANDAKUTEN (ぷ)
+        // 1) UP flick (ふ): single outbound RIGHT slide alone stays NONE;
+        //    completing 1 round-trip -> DAKUTEN (ぶ); completing 2 round-trips -> HANDAKUTEN (ぷ)
         tracker.lock(FlickDirection.UP, px(0f), px(-26f))
         tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(2f), px(-34f), density, 23f) // straight outward advances apex
         assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(24f), px(-34f), density, 23f)
+        // Outbound leg 1 only (single direction) -> MUST stay NONE!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(22f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        // Return leg 1 (1 round-trip complete) -> DAKUTEN!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(2f), px(-34f), density, 23f)
         assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
         assertEquals(FlickDirection.UP, tracker.lockedDirection)
-        // Slide back to apex line -> clears back to NONE
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(4f), px(-34f), density, 23f)
-        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
-        // Slide LEFT -> HANDAKUTEN
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-22f), px(-34f), density, 23f)
+        // Outbound leg 2 -> stays DAKUTEN
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(20f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        // Return leg 2 (2 round-trips complete) -> HANDAKUTEN!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(3f), px(-34f), density, 23f)
         assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
 
-        // 2) DOWN flick (ほ) -> RIGHT slide = DAKUTEN (ぼ), LEFT slide = HANDAKUTEN (ぽ)
+        // 2) DOWN flick (ほ) with side-to-side Pattern B (0 -> -18 -> +18 -> -18 -> +18)
         tracker.lock(FlickDirection.DOWN, px(0f), px(26f))
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(22f), px(28f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-18f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(18f), px(28f), density, 23f) // 1 round-trip
         assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-22f), px(28f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-18f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(18f), px(28f), density, 23f) // 2 round-trips
         assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
 
-        // 3) LEFT flick (ひ) -> UP slide = DAKUTEN (び), DOWN slide = HANDAKUTEN (ぴ)
+        // 3) LEFT flick (ひ) -> UP/DOWN vertical round-trips
         tracker.lock(FlickDirection.LEFT, px(-26f), px(0f))
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-22f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-18f), density, 23f) // up only
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-1f), density, 23f) // 1 round-trip
         assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(22f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-18f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-1f), density, 23f) // 2 round-trips
         assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
 
-        // 4) RIGHT flick (へ) -> UP slide = DAKUTEN (べ), DOWN slide = HANDAKUTEN (ぺ)
+        // 4) RIGHT flick (へ) -> DOWN/UP vertical round-trip
         tracker.lock(FlickDirection.RIGHT, px(26f), px(0f))
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(-22f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(18f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(2f), density, 23f)
         assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
-        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(22f), density, 23f)
-        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
 
         // 5) Naturally angled (~22°) straight flick UP-RIGHT stays NONE because apex tracks the straight ray!
         tracker.lock(FlickDirection.UP, px(8f), px(-22f))
@@ -2661,5 +2673,58 @@ class AuditFixesVerificationTest {
             tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, x, y, density, 23f)
         }
         assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+    }
+
+    @Test
+    fun aiRowTrackpadSensitivityAndDoubleTapSelectionHelper() {
+        val defaults = ImeSettings()
+        assertEquals(14f, defaults.aiRowTrackpadSensitivityDp, 0.001f)
+        val sanitizedLow = SettingsRepository.sanitize(defaults.copy(aiRowTrackpadSensitivityDp = 2f))
+        val sanitizedHigh = SettingsRepository.sanitize(defaults.copy(aiRowTrackpadSensitivityDp = 80f))
+        assertEquals(6f, sanitizedLow.aiRowTrackpadSensitivityDp, 0.001f)
+        assertEquals(36f, sanitizedHigh.aiRowTrackpadSensitivityDp, 0.001f)
+
+        val density = 3f
+        val (fastX, fastY) = CandidateAndToolbarStripView.computeAiTrackpadStepPx(8f, density)
+        val (slowX, slowY) = CandidateAndToolbarStripView.computeAiTrackpadStepPx(24f, density)
+        assertTrue(fastX < slowX)
+        assertTrue(fastY < slowY)
+
+        // Double-tap within 340ms and 40dp activates selection mode
+        assertTrue(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1200L,
+                downX = 150f,
+                downY = 36f,
+                density = density
+            )
+        )
+        // Too slow (> 340ms) -> normal cursor move, not double-tap selection
+        assertFalse(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1450L,
+                downX = 125f,
+                downY = 30f,
+                density = density
+            )
+        )
+        // Too far apart (> 40dp = 120px) -> normal cursor move
+        assertFalse(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1150L,
+                downX = 300f,
+                downY = 30f,
+                density = density
+            )
+        )
     }
 }

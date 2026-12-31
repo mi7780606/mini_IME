@@ -1110,6 +1110,9 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         listener?.onHapticFeedback(false)
                         invalidate()
                     } else if (res.voicingChanged) {
+                        val baseChar = group?.charFor(ptr.flickDirection).orEmpty()
+                        val prevDisplayed = FlickAndRomajiTables.applyVoicing(baseChar, ptr.voicingModifier)
+                        val nextDisplayed = FlickAndRomajiTables.applyVoicing(baseChar, res.voicing)
                         ptr.voicingModifier = res.voicing
                         if (res.voicing != KanaVoicingModifier.NONE) {
                             if (dakutenLongPressPointerId == ptr.pointerId) {
@@ -1120,8 +1123,12 @@ class KeyboardCanvasView(context: Context) : View(context) {
                             ptr.longPressSettleY = y
                             scheduleDakutenLongPressIfApplicable(ptr)
                         }
-                        listener?.onHapticFeedback(res.voicing == KanaVoicingModifier.HANDAKUTEN)
-                        invalidate()
+                        if (nextDisplayed != prevDisplayed) {
+                            val isActualHandakuten = res.voicing == KanaVoicingModifier.HANDAKUTEN &&
+                                FlickAndRomajiTables.hasHandakuten(baseChar)
+                            listener?.onHapticFeedback(isActualHandakuten)
+                            invalidate()
+                        }
                     } else if (settings.experimentalLongPressDakutenEnabled && ptr.voicingModifier == KanaVoicingModifier.NONE) {
                         val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
                         if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {

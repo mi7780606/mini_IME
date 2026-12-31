@@ -422,7 +422,27 @@ fun GboardWuGesturesScreen(
 ) {
     SettingsSubScaffold(title = "ジェスチャー・ショートカット", onBack = onBack) { modifier ->
         LazyColumn(modifier = modifier) {
-            item { SectionHeader("カーソル移動（スペースバー）") }
+            item { SectionHeader("カーソル移動（二段目バー）") }
+            item {
+                SliderSettingRow(
+                    title = "二段目バーのカーソル移動感度（1文字あたりの距離）",
+                    valueLabel = "${settings.aiRowTrackpadSensitivityDp.roundToInt()} dp",
+                    value = settings.aiRowTrackpadSensitivityDp,
+                    valueRange = 6f..30f,
+                    formatLabel = { "${it.roundToInt()} dp" },
+                    onValueChange = { v -> onUpdate { it.copy(aiRowTrackpadSensitivityDp = v) } }
+                )
+            }
+            item {
+                Text(
+                    text = "値が小さいほど少ないスライド量で素早く移動します。二段目バーをダブルタップしてからスライドすると文字を範囲選択できます。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            item { HorizontalDivider(); SectionHeader("カーソル移動（スペースバー）") }
             item {
                 SwitchSettingRow(
                     title = "左右カーソル移動",
@@ -533,7 +553,7 @@ fun GboardWuGesturesScreen(
                             PostFlickDakutenMode.CIRCULAR_TURN ->
                                 "フリック後に指を右回り（時計回り）に回すと濁音、左回り（反時計回り）に回すと半濁音を入力します（は行以外は左右どちらでも濁音）。"
                             PostFlickDakutenMode.PERPENDICULAR_SLIDE ->
-                                "上下フリック後は右スライドで濁音・左スライドで半濁音、左右フリック後は上スライドで濁音・下スライドで半濁音を入力します（は行以外はどちらでも濁音）。"
+                                "上下フリック後は左右に、左右フリック後は上下に1往復スライドすると濁音、は行は2往復スライドで半濁音を入力します。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

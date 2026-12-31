@@ -35,7 +35,7 @@ enum class ConvertKeyBehavior(val label: String) {
 enum class PostFlickDakutenMode(val label: String) {
     OFF("オフ"),
     CIRCULAR_TURN("指を回す（右回り・左回り）"),
-    PERPENDICULAR_SLIDE("直交スライド（上下↔左右）")
+    PERPENDICULAR_SLIDE("往復スライド（上下↔左右）")
 }
 
 @Serializable
@@ -193,6 +193,7 @@ data class ImeSettings(
     val spacebarTrackpadHorizontal: Boolean = false,
     val spacebarTrackpadVertical: Boolean = false,
     val trackpadSensitivityDp: Float = 14f,
+    val aiRowTrackpadSensitivityDp: Float = 14f,
     val backspaceSwipeDeleteWord: Boolean = false,
     val backspaceRightSwipeRestore: Boolean = false,
     val shiftBackspaceForwardDelete: Boolean = false,

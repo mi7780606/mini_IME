@@ -38,8 +38,8 @@ object FlickDakutenGesturePhysics {
     const val CIRCULAR_TANGENT_MIN_PERP_DP = 11f
     const val CIRCULAR_TANGENT_MAX_SINGLE_TURN_DEG = 135f
 
-    const val SLIDE_ENTER_DP = 20f
-    const val SLIDE_EXIT_DP = 9f
+    const val SLIDE_FIRST_LEG_DP = 14f
+    const val SLIDE_REVERSE_LEG_DP = 13f
     const val SLIDE_APEX_MAX_SLOPE = 0.65f
     const val SLIDE_APEX_MAX_DRIFT_DP = 12f
 }
@@ -80,6 +80,11 @@ class PostFlickDakutenTracker {
     private var postLockPathDp: Float = 0f
     private var maxPerpFromRayDp: Float = 0f
 
+    // Perpendicular round-trip slide state (1 round-trip = 2 strokes = DAKUTEN, 2 round-trips = 4 strokes = HANDAKUTEN)
+    private var slideStrokeCount: Int = 0
+    private var slideLastDir: Int = 0
+    private var slideExtremeDp: Float = 0f
+
     fun reset() {
         lockedDirection = FlickDirection.CENTER
         voicing = KanaVoicingModifier.NONE
@@ -99,6 +104,9 @@ class PostFlickDakutenTracker {
         accumulatedTangentTurnDeg = 0f
         postLockPathDp = 0f
         maxPerpFromRayDp = 0f
+        slideStrokeCount = 0
+        slideLastDir = 0
+        slideExtremeDp = 0f
     }
 
     /**
@@ -251,52 +259,77 @@ class PostFlickDakutenTracker {
         val dxStep = rotDxPx - lastX
         val dyStep = rotDyPx - lastY
 
-        return when (lockedDirection) {
+        val perpDp = when (lockedDirection) {
             FlickDirection.UP, FlickDirection.DOWN -> {
                 val isOutward = if (lockedDirection == FlickDirection.UP) rotDyPx < apexY else rotDyPx > apexY
-                var perpDp = (rotDxPx - apexX) / safeDensity
-                if (voicing == KanaVoicingModifier.NONE &&
+                var perp = (rotDxPx - apexX) / safeDensity
+                if (slideStrokeCount == 0 &&
                     isOutward &&
                     abs(dxStep) < abs(dyStep) * FlickDakutenGesturePhysics.SLIDE_APEX_MAX_SLOPE &&
-                    abs(perpDp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
+                    abs(perp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
                 ) {
                     apexX = rotDxPx
                     apexY = rotDyPx
-                    perpDp = 0f
+                    perp = 0f
                 }
-                // Vertical flick -> Right slide (+X) = DAKUTEN, Left slide (-X) = HANDAKUTEN
-                when {
-                    perpDp >= FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.DAKUTEN
-                    perpDp <= -FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.HANDAKUTEN
-                    voicing == KanaVoicingModifier.DAKUTEN && perpDp < FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
-                    voicing == KanaVoicingModifier.HANDAKUTEN && perpDp > -FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
-                    else -> voicing
-                }
+                perp
             }
 
             FlickDirection.LEFT, FlickDirection.RIGHT -> {
                 val isOutward = if (lockedDirection == FlickDirection.LEFT) rotDxPx < apexX else rotDxPx > apexX
-                var perpDp = (rotDyPx - apexY) / safeDensity
-                if (voicing == KanaVoicingModifier.NONE &&
+                var perp = (rotDyPx - apexY) / safeDensity
+                if (slideStrokeCount == 0 &&
                     isOutward &&
                     abs(dyStep) < abs(dxStep) * FlickDakutenGesturePhysics.SLIDE_APEX_MAX_SLOPE &&
-                    abs(perpDp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
+                    abs(perp) < FlickDakutenGesturePhysics.SLIDE_APEX_MAX_DRIFT_DP
                 ) {
                     apexX = rotDxPx
                     apexY = rotDyPx
-                    perpDp = 0f
+                    perp = 0f
                 }
-                // Horizontal flick -> Up slide (-Y) = DAKUTEN, Down slide (+Y) = HANDAKUTEN
-                when {
-                    perpDp <= -FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.DAKUTEN
-                    perpDp >= FlickDakutenGesturePhysics.SLIDE_ENTER_DP -> KanaVoicingModifier.HANDAKUTEN
-                    voicing == KanaVoicingModifier.DAKUTEN && perpDp > -FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
-                    voicing == KanaVoicingModifier.HANDAKUTEN && perpDp < FlickDakutenGesturePhysics.SLIDE_EXIT_DP -> KanaVoicingModifier.NONE
-                    else -> voicing
-                }
+                perp
             }
 
-            FlickDirection.CENTER -> KanaVoicingModifier.NONE
+            FlickDirection.CENTER -> return KanaVoicingModifier.NONE
+        }
+
+        // Count strictly alternating perpendicular strokes:
+        // stroke 1 = outbound leg (not yet triggered)
+        // stroke 2 = 1st return leg -> 1 round-trip complete (DAKUTEN)
+        // stroke 3 = 2nd outbound leg
+        // stroke 4 = 2nd return leg -> 2 round-trips complete (HANDAKUTEN on は row)
+        if (slideStrokeCount == 0) {
+            if (perpDp >= FlickDakutenGesturePhysics.SLIDE_FIRST_LEG_DP) {
+                slideStrokeCount = 1
+                slideLastDir = 1
+                slideExtremeDp = perpDp
+            } else if (perpDp <= -FlickDakutenGesturePhysics.SLIDE_FIRST_LEG_DP) {
+                slideStrokeCount = 1
+                slideLastDir = -1
+                slideExtremeDp = perpDp
+            }
+        } else if (slideLastDir == 1) {
+            if (perpDp > slideExtremeDp) {
+                slideExtremeDp = perpDp
+            } else if (slideExtremeDp - perpDp >= FlickDakutenGesturePhysics.SLIDE_REVERSE_LEG_DP) {
+                slideStrokeCount++
+                slideLastDir = -1
+                slideExtremeDp = perpDp
+            }
+        } else if (slideLastDir == -1) {
+            if (perpDp < slideExtremeDp) {
+                slideExtremeDp = perpDp
+            } else if (perpDp - slideExtremeDp >= FlickDakutenGesturePhysics.SLIDE_REVERSE_LEG_DP) {
+                slideStrokeCount++
+                slideLastDir = 1
+                slideExtremeDp = perpDp
+            }
+        }
+
+        return when {
+            slideStrokeCount >= 4 -> KanaVoicingModifier.HANDAKUTEN
+            slideStrokeCount >= 2 -> KanaVoicingModifier.DAKUTEN
+            else -> KanaVoicingModifier.NONE
         }
     }
 }
