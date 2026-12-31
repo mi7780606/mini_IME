@@ -632,7 +632,7 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
 
     private fun updateAiIdleTrackpadVisual(t: ResolvedTheme) {
         if (aiTrackpadActive) {
-            aiIdleTrackpadView.text = "◀  カーソル移動（上下左右）  ▶"
+            aiIdleTrackpadView.text = "◀  カーソル移動  ▶"
             aiIdleTrackpadView.setTextColor(t.keyHintText)
             aiTrackpadActiveDrawable.setColor(ThemeResolver.applyAlpha(t.accentKeyBg, 0.16f))
             aiIdleTrackpadView.background = aiTrackpadActiveDrawable
