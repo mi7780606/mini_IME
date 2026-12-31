@@ -3828,7 +3828,7 @@ class MiniImeService : InputMethodService() {
             val rawChar = group.charFor(direction)
             if (rawChar.isEmpty()) return
             val ch = if (meta.voicingModifier != io.github.miniime.keyboard.engine.KanaVoicingModifier.NONE) {
-                FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier)
+                FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier, settings.experimentalKanaModifierFilter())
             } else {
                 rawChar
             }

@@ -559,6 +559,55 @@ fun GboardWuGesturesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+            item {
+                val disabledLabels = buildList {
+                    if (!settings.experimentalGestureSmallVowelRowEnabled) add("あ行小文字")
+                    if (!settings.experimentalGestureVuDakutenEnabled) add("ゔ")
+                    if (!settings.experimentalGestureSmallWaEnabled) add("ゎ")
+                    if (!settings.experimentalGestureSmallYaRowEnabled) add("ゃゅょ")
+                    if (!settings.experimentalGestureSmallTsuEnabled) add("っ")
+                }
+                val detailSubtitle = if (disabledLabels.isEmpty()) {
+                    "すべて有効（あ行・ゔ・ゎ など使用頻度の低い文字を個別にオフ可能）"
+                } else {
+                    "オフ中：${disabledLabels.joinToString("・")}"
+                }
+                ExpandableSettingsSection(
+                    title = "対象文字の詳細設定",
+                    subtitle = detailSubtitle
+                ) {
+                    SwitchSettingRow(
+                        title = "あ行の小文字（ぁ・ぃ・ぅ・ぇ・ぉ）",
+                        subtitle = "使用頻度が低い場合はオフにすると、あ行での誤反応や方向ロックを防げます",
+                        checked = settings.experimentalGestureSmallVowelRowEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureSmallVowelRowEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "「う」の濁音（ゔ）",
+                        subtitle = "オフにすると「う」が濁音にならず、あ行の小文字がオンのときは1段階目で「ぅ」になります",
+                        checked = settings.experimentalGestureVuDakutenEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureVuDakutenEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "「わ」の小文字（ゎ）",
+                        subtitle = "使用頻度が低い「ゎ」の変換をオン／オフします",
+                        checked = settings.experimentalGestureSmallWaEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureSmallWaEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "や行の小文字（ゃ・ゅ・ょ）",
+                        subtitle = "や・ゆ・よを小文字に変換します",
+                        checked = settings.experimentalGestureSmallYaRowEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureSmallYaRowEnabled = v) } }
+                    )
+                    SwitchSettingRow(
+                        title = "「つ」の小文字（っ）",
+                        subtitle = "「つ」の2段階目（づ→っ）での小文字変換をオン／オフします",
+                        checked = settings.experimentalGestureSmallTsuEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureSmallTsuEnabled = v) } }
+                    )
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }

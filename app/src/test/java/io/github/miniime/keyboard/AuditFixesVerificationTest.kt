@@ -2560,6 +2560,39 @@ class AuditFixesVerificationTest {
         assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("ん"))
         assertEquals("な", FlickAndRomajiTables.applyVoicing("な", KanaVoicingModifier.DAKUTEN))
         assertEquals("ん", FlickAndRomajiTables.applyVoicing("ん", KanaVoicingModifier.HANDAKUTEN))
+
+        // Granular filter for low-frequency characters (あ行 / ゔ / ゎ / ゃゅょ / っ)
+        val noLowFreq = ImeSettings(
+            experimentalGestureSmallVowelRowEnabled = false,
+            experimentalGestureVuDakutenEnabled = false,
+            experimentalGestureSmallWaEnabled = false
+        ).experimentalKanaModifierFilter()
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("あ", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("い", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("う", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("わ", noLowFreq))
+        assertEquals("あ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("う", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("わ", FlickAndRomajiTables.applyVoicing("わ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        // High-frequency modifiers (か行 / は行 / ゃゅょ / っ) remain active!
+        assertEquals("が", FlickAndRomajiTables.applyVoicing("か", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("ぱ", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.HANDAKUTEN, noLowFreq))
+        assertEquals("ゅ", FlickAndRomajiTables.applyVoicing("ゆ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN, noLowFreq))
+
+        // Disabling ゔ alone promotes う -> ぅ directly to Stage 1
+        val vuOffOnly = ImeSettings(
+            experimentalGestureVuDakutenEnabled = false,
+            experimentalGestureSmallVowelRowEnabled = true
+        ).experimentalKanaModifierFilter()
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("う", vuOffOnly))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("う", vuOffOnly))
+        assertEquals("ぅ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN, vuOffOnly))
+
+        // Disabling っ alone keeps つ -> づ as single-stage dakuten
+        val smallTsuOff = ImeSettings(experimentalGestureSmallTsuEnabled = false).experimentalKanaModifierFilter()
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("つ", smallTsuOff))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN, smallTsuOff))
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.github.miniime.keyboard.data
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import io.github.miniime.keyboard.R
+import io.github.miniime.keyboard.engine.KanaModifierFilter
 import io.github.miniime.keyboard.engine.KeyboardInputMode
 import kotlinx.serialization.Serializable
 
@@ -201,9 +202,14 @@ data class ImeSettings(
     val toolbarEditKeysEnabled: Boolean = false,
     val candidateBarSwipeDownDismiss: Boolean = false,
 
-    // --- Experimental 12-Key Dakuten / Handakuten Gestures (default OFF) ---
+    // --- Experimental 12-Key Dakuten / Handakuten / Small-Kana Gestures (default OFF) ---
     val experimentalLongPressDakutenEnabled: Boolean = false,
     val experimentalPostFlickDakutenMode: PostFlickDakutenMode = PostFlickDakutenMode.OFF,
+    val experimentalGestureSmallVowelRowEnabled: Boolean = true,
+    val experimentalGestureVuDakutenEnabled: Boolean = true,
+    val experimentalGestureSmallTsuEnabled: Boolean = true,
+    val experimentalGestureSmallYaRowEnabled: Boolean = true,
+    val experimentalGestureSmallWaEnabled: Boolean = true,
 
     // --- Toolbar & Utilities (all toggleable) ---
     val toolbarItems: List<ToolbarActionId> = defaultToolbarItems(),
@@ -242,6 +248,14 @@ data class ImeSettings(
     val backgroundImagePath: String? = null,
     val backgroundImageDimAlpha: Float = 0.35f
 ) {
+    fun experimentalKanaModifierFilter(): KanaModifierFilter = KanaModifierFilter(
+        allowSmallVowelRow = experimentalGestureSmallVowelRowEnabled,
+        allowVuDakuten = experimentalGestureVuDakutenEnabled,
+        allowSmallTsu = experimentalGestureSmallTsuEnabled,
+        allowSmallYaRow = experimentalGestureSmallYaRowEnabled,
+        allowSmallWa = experimentalGestureSmallWaEnabled
+    )
+
     /**
      * Ensures newly added ToolbarActionId entries are always appended to saved order lists,
      * while excluding retired actions (such as ONE_HANDED) kept only for backup deserialization.

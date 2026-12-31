@@ -6,6 +6,18 @@ enum class KanaVoicingModifier {
     HANDAKUTEN
 }
 
+data class KanaModifierFilter(
+    val allowSmallVowelRow: Boolean = true,
+    val allowVuDakuten: Boolean = true,
+    val allowSmallTsu: Boolean = true,
+    val allowSmallYaRow: Boolean = true,
+    val allowSmallWa: Boolean = true
+) {
+    companion object {
+        val ALL = KanaModifierFilter()
+    }
+}
+
 /**
  * 12-key Japanese flick/toggle mappings, dakuten/handakuten/small-kana modifiers,
  * and complete Romaji-to-Hiragana conversion tables.
@@ -122,8 +134,9 @@ object FlickAndRomajiTables {
         'わ' to 'ゎ'
     )
 
-    fun toDakuten(ch: String): String? {
+    fun toDakuten(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): String? {
         if (ch.length != 1) return null
+        if (ch[0] == 'う' && !filter.allowVuDakuten) return null
         return dakutenMap[ch[0]]?.toString()
     }
 
@@ -132,40 +145,56 @@ object FlickAndRomajiTables {
         return handakutenMap[ch[0]]?.toString()
     }
 
-    fun toSmallKana(ch: String): String? {
+    fun toSmallKana(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): String? {
         if (ch.length != 1) return null
-        return smallKanaMap[ch[0]]?.toString()
+        val c = ch[0]
+        val allowed = when (c) {
+            'あ', 'い', 'う', 'え', 'お' -> filter.allowSmallVowelRow
+            'つ' -> filter.allowSmallTsu
+            'や', 'ゆ', 'よ' -> filter.allowSmallYaRow
+            'わ' -> filter.allowSmallWa
+            else -> false
+        }
+        if (!allowed) return null
+        return smallKanaMap[c]?.toString()
     }
 
-    fun hasDakuten(ch: String): Boolean = ch.length == 1 && ch[0] in dakutenMap
+    fun hasDakuten(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): Boolean =
+        toDakuten(ch, filter) != null
 
     fun hasHandakuten(ch: String): Boolean = ch.length == 1 && ch[0] in handakutenMap
 
-    fun hasSmallKana(ch: String): Boolean = ch.length == 1 && ch[0] in smallKanaMap
+    fun hasSmallKana(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): Boolean =
+        toSmallKana(ch, filter) != null
 
     /**
-     * Returns true if [ch] supports any 1st-stage modifier (dakuten or small-kana).
+     * Returns true if [ch] supports any 1st-stage modifier (dakuten or small-kana) under [filter].
      */
-    fun hasPrimaryKanaModifier(ch: String): Boolean = hasDakuten(ch) || hasSmallKana(ch)
+    fun hasPrimaryKanaModifier(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): Boolean =
+        hasDakuten(ch, filter) || hasSmallKana(ch, filter)
 
     /**
-     * Returns true if [ch] supports a distinct 2nd-stage modifier:
+     * Returns true if [ch] supports a distinct 2nd-stage modifier under [filter]:
      * - は行: 濁音 (Stage 1) -> 半濁音 (Stage 2)
-     * - う・つ: 濁音 (Stage 1) -> 小文字 (Stage 2)
+     * - う・つ: 濁音 (Stage 1) -> 小文字 (Stage 2), when both dakuten and small-kana are enabled
      */
-    fun hasSecondaryKanaModifier(ch: String): Boolean =
-        hasHandakuten(ch) || (hasDakuten(ch) && hasSmallKana(ch))
+    fun hasSecondaryKanaModifier(ch: String, filter: KanaModifierFilter = KanaModifierFilter.ALL): Boolean =
+        hasHandakuten(ch) || (hasDakuten(ch, filter) && hasSmallKana(ch, filter))
 
     /**
-     * Applies [modifier] to a single base 12-key hiragana character:
+     * Applies [modifier] to a single base 12-key hiragana character respecting [filter]:
      * - [KanaVoicingModifier.DAKUTEN] (Stage 1): dakuten first, otherwise small-kana (ぁぃぇぉゃゅょゎ).
      * - [KanaVoicingModifier.HANDAKUTEN] (Stage 2): handakuten (ぱ行), or small-kana on overlapping
      *   dakuten+small-kana chars (う→ゔ→ぅ, つ→づ→っ), falling back to Stage 1 for single-stage chars.
      */
-    fun applyVoicing(baseChar: String, modifier: KanaVoicingModifier): String = when (modifier) {
+    fun applyVoicing(
+        baseChar: String,
+        modifier: KanaVoicingModifier,
+        filter: KanaModifierFilter = KanaModifierFilter.ALL
+    ): String = when (modifier) {
         KanaVoicingModifier.NONE -> baseChar
-        KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar) ?: toSmallKana(baseChar) ?: baseChar
-        KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toSmallKana(baseChar) ?: toDakuten(baseChar) ?: baseChar
+        KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar, filter) ?: toSmallKana(baseChar, filter) ?: baseChar
+        KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toSmallKana(baseChar, filter) ?: toDakuten(baseChar, filter) ?: baseChar
     }
 
     fun hiraganaToKatakana(input: String): String = buildString(input.length) {
