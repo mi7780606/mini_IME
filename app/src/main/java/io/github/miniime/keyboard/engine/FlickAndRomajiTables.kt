@@ -115,6 +115,13 @@ object FlickAndRomajiTables {
         'は' to 'ぱ', 'ひ' to 'ぴ', 'ふ' to 'ぷ', 'へ' to 'ぺ', 'ほ' to 'ぽ'
     )
 
+    private val smallKanaMap: Map<Char, Char> = mapOf(
+        'あ' to 'ぁ', 'い' to 'ぃ', 'う' to 'ぅ', 'え' to 'ぇ', 'お' to 'ぉ',
+        'つ' to 'っ',
+        'や' to 'ゃ', 'ゆ' to 'ゅ', 'よ' to 'ょ',
+        'わ' to 'ゎ'
+    )
+
     fun toDakuten(ch: String): String? {
         if (ch.length != 1) return null
         return dakutenMap[ch[0]]?.toString()
@@ -125,19 +132,40 @@ object FlickAndRomajiTables {
         return handakutenMap[ch[0]]?.toString()
     }
 
+    fun toSmallKana(ch: String): String? {
+        if (ch.length != 1) return null
+        return smallKanaMap[ch[0]]?.toString()
+    }
+
     fun hasDakuten(ch: String): Boolean = ch.length == 1 && ch[0] in dakutenMap
 
     fun hasHandakuten(ch: String): Boolean = ch.length == 1 && ch[0] in handakutenMap
 
+    fun hasSmallKana(ch: String): Boolean = ch.length == 1 && ch[0] in smallKanaMap
+
     /**
-     * Applies [modifier] to a single base 12-key hiragana character.
-     * For rows without handakuten (か/さ/た/う), HANDAKUTEN gracefully falls back to dakuten
-     * so directional post-flick gestures feel intuitive on every voiceless kana row.
+     * Returns true if [ch] supports any 1st-stage modifier (dakuten or small-kana).
+     */
+    fun hasPrimaryKanaModifier(ch: String): Boolean = hasDakuten(ch) || hasSmallKana(ch)
+
+    /**
+     * Returns true if [ch] supports a distinct 2nd-stage modifier:
+     * - は行: 濁音 (Stage 1) -> 半濁音 (Stage 2)
+     * - う・つ: 濁音 (Stage 1) -> 小文字 (Stage 2)
+     */
+    fun hasSecondaryKanaModifier(ch: String): Boolean =
+        hasHandakuten(ch) || (hasDakuten(ch) && hasSmallKana(ch))
+
+    /**
+     * Applies [modifier] to a single base 12-key hiragana character:
+     * - [KanaVoicingModifier.DAKUTEN] (Stage 1): dakuten first, otherwise small-kana (ぁぃぇぉゃゅょゎ).
+     * - [KanaVoicingModifier.HANDAKUTEN] (Stage 2): handakuten (ぱ行), or small-kana on overlapping
+     *   dakuten+small-kana chars (う→ゔ→ぅ, つ→づ→っ), falling back to Stage 1 for single-stage chars.
      */
     fun applyVoicing(baseChar: String, modifier: KanaVoicingModifier): String = when (modifier) {
         KanaVoicingModifier.NONE -> baseChar
-        KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar) ?: baseChar
-        KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toDakuten(baseChar) ?: baseChar
+        KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar) ?: toSmallKana(baseChar) ?: baseChar
+        KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toSmallKana(baseChar) ?: toDakuten(baseChar) ?: baseChar
     }
 
     fun hiraganaToKatakana(input: String): String = buildString(input.length) {

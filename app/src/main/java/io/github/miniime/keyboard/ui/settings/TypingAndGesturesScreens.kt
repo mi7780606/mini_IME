@@ -514,11 +514,11 @@ fun GboardWuGesturesScreen(
                 )
             }
 
-            item { HorizontalDivider(); SectionHeader("実験的機能（12キー濁音・半濁音）") }
+            item { HorizontalDivider(); SectionHeader("実験的機能（12キー濁音・半濁音・小文字）") }
             item {
                 SwitchSettingRow(
-                    title = "長押しで濁音・半濁音",
-                    subtitle = "12キーのタップ・フリック後に押し続けると濁音、は行はさらに押し続けると半濁音を入力します",
+                    title = "長押しで濁音・半濁音・小文字",
+                    subtitle = "12キーのタップ・フリック後に押し続けると濁音または小文字（ぁぃゃ等）、は行はさらに押し続けると半濁音、う・つは濁音→小文字（ゔ→ぅ、づ→っ）の順に変化します",
                     checked = settings.experimentalLongPressDakutenEnabled,
                     onCheckedChange = { v -> onUpdate { it.copy(experimentalLongPressDakutenEnabled = v) } }
                 )
@@ -531,7 +531,7 @@ fun GboardWuGesturesScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "フリック後のジェスチャーで濁音・半濁音",
+                        text = "フリック後のジェスチャーで濁音・半濁音・小文字",
                         style = MaterialTheme.typography.bodyLarge
                     )
                     FlowRow(
@@ -549,11 +549,11 @@ fun GboardWuGesturesScreen(
                     Text(
                         text = when (settings.experimentalPostFlickDakutenMode) {
                             PostFlickDakutenMode.OFF ->
-                                "12キーでフリックした直後に指を離さず追加ジェスチャーを行うことで、゛゜キーを押さずに濁音・半濁音を入力できる実験的機能です。"
+                                "12キーでフリックした直後に指を離さず追加ジェスチャーを行うことで、゛゜小キーを押さずに濁音・半濁音・小文字を入力できる実験的機能です。"
                             PostFlickDakutenMode.CIRCULAR_TURN ->
-                                "フリック後に指を右回り（時計回り）に回すと濁音、左回り（反時計回り）に回すと半濁音を入力します（は行以外は左右どちらでも濁音）。"
+                                "フリック後に指を右回り（時計回り）で濁音／小文字、左回り（反時計回り）では行は半濁音・う／つは小文字（ぅ・っ）を入力します（1段階のみの文字は左右どちらでも変化）。"
                             PostFlickDakutenMode.PERPENDICULAR_SLIDE ->
-                                "上下フリック後は左右に、左右フリック後は上下に1往復スライドすると濁音、は行は2往復スライドで半濁音を入力します。"
+                                "上下フリック後は左右に、左右フリック後は上下に1往復スライドすると濁音／小文字（ぁぃゃ等）、2往復スライドでは行は半濁音・う／つは小文字（ゔ→ぅ、づ→っ）を入力します。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

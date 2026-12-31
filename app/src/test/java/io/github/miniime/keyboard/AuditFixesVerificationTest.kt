@@ -2521,23 +2521,45 @@ class AuditFixesVerificationTest {
         assertFalse(defaults.experimentalLongPressDakutenEnabled)
         assertEquals(PostFlickDakutenMode.OFF, defaults.experimentalPostFlickDakutenMode)
 
-        // Dakuten / handakuten mappings across all rows
+        // Dakuten / handakuten / small-kana mappings across all rows
         assertEquals("が", FlickAndRomajiTables.applyVoicing("か", KanaVoicingModifier.DAKUTEN))
-        assertEquals("ぎ", FlickAndRomajiTables.applyVoicing("き", KanaVoicingModifier.HANDAKUTEN)) // non-は falls back to dakuten
-        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN))
-        assertEquals("ゔ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぎ", FlickAndRomajiTables.applyVoicing("き", KanaVoicingModifier.HANDAKUTEN)) // single-stage falls back to Stage 1
         assertEquals("ば", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.DAKUTEN))
         assertEquals("ぱ", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.HANDAKUTEN))
         assertEquals("ぴ", FlickAndRomajiTables.applyVoicing("ひ", KanaVoicingModifier.HANDAKUTEN))
         assertEquals("ぷ", FlickAndRomajiTables.applyVoicing("ふ", KanaVoicingModifier.HANDAKUTEN))
 
-        // Non-voicable characters stay unchanged
-        assertFalse(FlickAndRomajiTables.hasDakuten("あ"))
-        assertFalse(FlickAndRomajiTables.hasDakuten("な"))
-        assertFalse(FlickAndRomajiTables.hasHandakuten("か"))
-        assertTrue(FlickAndRomajiTables.hasHandakuten("ほ"))
+        // Overlapping dakuten + small-kana chars MUST follow: Stage 1 = dakuten -> Stage 2 = small-kana!
+        assertEquals("ゔ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぅ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("う"))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("つ"))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("ほ"))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("か"))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("あ"))
+
+        // Small-kana-only chars activate directly at Stage 1 (and remain small-kana at Stage 2)
+        assertEquals("ぁ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぃ", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぃ", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぇ", FlickAndRomajiTables.applyVoicing("え", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぉ", FlickAndRomajiTables.applyVoicing("お", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゃ", FlickAndRomajiTables.applyVoicing("や", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゅ", FlickAndRomajiTables.applyVoicing("ゆ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ょ", FlickAndRomajiTables.applyVoicing("よ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゎ", FlickAndRomajiTables.applyVoicing("わ", KanaVoicingModifier.DAKUTEN))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("あ"))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("ゆ"))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("わ"))
+
+        // Non-modifiable characters stay unchanged
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("な"))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("「"))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("ん"))
         assertEquals("な", FlickAndRomajiTables.applyVoicing("な", KanaVoicingModifier.DAKUTEN))
-        assertEquals("い", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ん", FlickAndRomajiTables.applyVoicing("ん", KanaVoicingModifier.HANDAKUTEN))
     }
 
     @Test
