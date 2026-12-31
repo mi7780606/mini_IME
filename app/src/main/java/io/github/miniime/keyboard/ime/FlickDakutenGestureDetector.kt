@@ -42,6 +42,14 @@ object FlickDakutenGesturePhysics {
     const val SLIDE_REVERSE_LEG_DP = 13f
     const val SLIDE_APEX_MAX_SLOPE = 0.65f
     const val SLIDE_APEX_MAX_DRIFT_DP = 12f
+
+    // 2-stage deep flick (over-flick along the same direction)
+    const val DEEP_FLICK_STAGE1_EXTRA_DP = 24f
+    const val DEEP_FLICK_STAGE2_EXTRA_DP = 26f
+    const val DEEP_FLICK_HYSTERESIS_DP = 8f
+
+    // Return flick (flick out and snap back to key center; repeat once for Stage 2)
+    const val RETURN_FLICK_MIN_PULLBACK_DP = 12f
 }
 
 class PostFlickDakutenTracker {
@@ -85,6 +93,11 @@ class PostFlickDakutenTracker {
     private var slideLastDir: Int = 0
     private var slideExtremeDp: Float = 0f
 
+    // Return-flick (piston) state (1 return = DAKUTEN, 2 returns = HANDAKUTEN)
+    private var returnCount: Int = 0
+    private var returnInOutwardLeg: Boolean = true
+    private var returnPeakDp: Float = 0f
+
     fun reset() {
         lockedDirection = FlickDirection.CENTER
         voicing = KanaVoicingModifier.NONE
@@ -107,6 +120,9 @@ class PostFlickDakutenTracker {
         slideStrokeCount = 0
         slideLastDir = 0
         slideExtremeDp = 0f
+        returnCount = 0
+        returnInOutwardLeg = true
+        returnPeakDp = 0f
     }
 
     /**
@@ -148,26 +164,31 @@ class PostFlickDakutenTracker {
         val safeDensity = density.coerceAtLeast(1f)
         val distDp = hypot((rotDxPx / safeDensity).toDouble(), (rotDyPx / safeDensity).toDouble()).toFloat()
 
-        // Allow cleanly backing out to CENTER if the user deliberately returns to the touch-down center
-        val unlockRadiusDp = if (voicing == KanaVoicingModifier.NONE) {
-            (baseThresholdDp * 0.45f).coerceIn(7f, 11f)
-        } else {
-            (baseThresholdDp * 0.30f).coerceIn(5.5f, 8f)
-        }
-        if (distDp < unlockRadiusDp) {
-            val prev = voicing
-            reset()
-            return UpdateResult(
-                unlockedToCenter = true,
-                voicing = KanaVoicingModifier.NONE,
-                voicingChanged = prev != KanaVoicingModifier.NONE
-            )
+        // Allow cleanly backing out to CENTER for non-return modes; in RETURN_FLICK, returning
+        // to the key center IS the voicing trigger itself (not a cancel!).
+        if (mode != PostFlickDakutenMode.RETURN_FLICK) {
+            val unlockRadiusDp = if (voicing == KanaVoicingModifier.NONE) {
+                (baseThresholdDp * 0.45f).coerceIn(7f, 11f)
+            } else {
+                (baseThresholdDp * 0.30f).coerceIn(5.5f, 8f)
+            }
+            if (distDp < unlockRadiusDp) {
+                val prev = voicing
+                reset()
+                return UpdateResult(
+                    unlockedToCenter = true,
+                    voicing = KanaVoicingModifier.NONE,
+                    voicingChanged = prev != KanaVoicingModifier.NONE
+                )
+            }
         }
 
         val prevVoicing = voicing
         val nextVoicing = when (mode) {
             PostFlickDakutenMode.CIRCULAR_TURN -> evaluateCircularTurn(rotDxPx, rotDyPx, distDp, safeDensity)
             PostFlickDakutenMode.PERPENDICULAR_SLIDE -> evaluatePerpendicularSlide(rotDxPx, rotDyPx, safeDensity)
+            PostFlickDakutenMode.DEEP_FLICK -> evaluateDeepFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp)
+            PostFlickDakutenMode.RETURN_FLICK -> evaluateReturnFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp)
             PostFlickDakutenMode.OFF -> KanaVoicingModifier.NONE
         }
         lastX = rotDxPx
@@ -329,6 +350,73 @@ class PostFlickDakutenTracker {
         return when {
             slideStrokeCount >= 4 -> KanaVoicingModifier.HANDAKUTEN
             slideStrokeCount >= 2 -> KanaVoicingModifier.DAKUTEN
+            else -> KanaVoicingModifier.NONE
+        }
+    }
+
+    private fun axisReachDp(rotDxPx: Float, rotDyPx: Float, safeDensity: Float): Float = when (lockedDirection) {
+        FlickDirection.UP -> -rotDyPx / safeDensity
+        FlickDirection.DOWN -> rotDyPx / safeDensity
+        FlickDirection.LEFT -> -rotDxPx / safeDensity
+        FlickDirection.RIGHT -> rotDxPx / safeDensity
+        FlickDirection.CENTER -> 0f
+    }
+
+    private fun evaluateDeepFlick(
+        rotDxPx: Float,
+        rotDyPx: Float,
+        safeDensity: Float,
+        baseThresholdDp: Float
+    ): KanaVoicingModifier {
+        val axisDp = axisReachDp(rotDxPx, rotDyPx, safeDensity)
+        val stage1Enter = (baseThresholdDp + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE1_EXTRA_DP).coerceIn(38f, 62f)
+        val stage1Exit = stage1Enter - FlickDakutenGesturePhysics.DEEP_FLICK_HYSTERESIS_DP
+        val stage2Enter = (stage1Enter + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE2_EXTRA_DP).coerceIn(64f, 92f)
+        val stage2Exit = stage2Enter - FlickDakutenGesturePhysics.DEEP_FLICK_HYSTERESIS_DP
+
+        return when {
+            axisDp >= stage2Enter -> KanaVoicingModifier.HANDAKUTEN
+            voicing == KanaVoicingModifier.HANDAKUTEN && axisDp >= stage2Exit -> KanaVoicingModifier.HANDAKUTEN
+            axisDp >= stage1Enter -> KanaVoicingModifier.DAKUTEN
+            voicing == KanaVoicingModifier.DAKUTEN && axisDp >= stage1Exit -> KanaVoicingModifier.DAKUTEN
+            else -> KanaVoicingModifier.NONE
+        }
+    }
+
+    private fun evaluateReturnFlick(
+        rotDxPx: Float,
+        rotDyPx: Float,
+        safeDensity: Float,
+        baseThresholdDp: Float
+    ): KanaVoicingModifier {
+        val axisDp = axisReachDp(rotDxPx, rotDyPx, safeDensity)
+        val returnThresholdDp = (baseThresholdDp * 0.48f).coerceIn(8f, 13f)
+        val reenterOutwardDp = (baseThresholdDp * 0.82f).coerceIn(16f, 24f)
+
+        if (returnInOutwardLeg) {
+            if (returnPeakDp < baseThresholdDp) {
+                returnPeakDp = max(axisReachDp(lockX, lockY, safeDensity), baseThresholdDp)
+            }
+            if (axisDp > returnPeakDp) {
+                returnPeakDp = axisDp
+            }
+            if (axisDp <= returnThresholdDp &&
+                (returnPeakDp - axisDp) >= FlickDakutenGesturePhysics.RETURN_FLICK_MIN_PULLBACK_DP
+            ) {
+                returnCount++
+                returnInOutwardLeg = false
+                returnPeakDp = axisDp
+            }
+        } else {
+            if (axisDp >= reenterOutwardDp) {
+                returnInOutwardLeg = true
+                returnPeakDp = axisDp
+            }
+        }
+
+        return when {
+            returnCount >= 2 -> KanaVoicingModifier.HANDAKUTEN
+            returnCount >= 1 -> KanaVoicingModifier.DAKUTEN
             else -> KanaVoicingModifier.NONE
         }
     }

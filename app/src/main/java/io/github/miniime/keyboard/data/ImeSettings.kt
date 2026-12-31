@@ -36,7 +36,9 @@ enum class ConvertKeyBehavior(val label: String) {
 enum class PostFlickDakutenMode(val label: String) {
     OFF("オフ"),
     CIRCULAR_TURN("指を回す（右回り・左回り）"),
-    PERPENDICULAR_SLIDE("往復スライド（上下↔左右）")
+    PERPENDICULAR_SLIDE("往復スライド（上下↔左右）"),
+    DEEP_FLICK("2段階フリック（深く伸ばす）"),
+    RETURN_FLICK("フリック戻し（中央へ戻る）")
 }
 
 @Serializable

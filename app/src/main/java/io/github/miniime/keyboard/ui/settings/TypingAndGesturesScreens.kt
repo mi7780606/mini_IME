@@ -554,6 +554,10 @@ fun GboardWuGesturesScreen(
                                 "フリック後に指を右回り（時計回り）で濁音／小文字、左回り（反時計回り）では行は半濁音・う／つは小文字（ぅ・っ）を入力します（1段階のみの文字は左右どちらでも変化）。"
                             PostFlickDakutenMode.PERPENDICULAR_SLIDE ->
                                 "上下フリック後は左右に、左右フリック後は上下に1往復スライドすると濁音／小文字（ぁぃゃ等）、2往復スライドでは行は半濁音・う／つは小文字（ゔ→ぅ、づ→っ）を入力します。"
+                            PostFlickDakutenMode.DEEP_FLICK ->
+                                "通常フリックより同じ方向へもう1段階深く伸ばすと濁音／小文字、さらに深く伸ばすとは行は半濁音・う／つは小文字（ゔ→ぅ、づ→っ）を入力します。"
+                            PostFlickDakutenMode.RETURN_FLICK ->
+                                "フリック後に指を離さず元のキー中央へ戻すと濁音／小文字、もう一度同じ方向へ突き出して中央へ戻すとは行は半濁音・う／つは小文字（ゔ→ぅ、づ→っ）を入力します。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

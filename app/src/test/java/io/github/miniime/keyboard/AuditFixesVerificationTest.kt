@@ -2782,4 +2782,80 @@ class AuditFixesVerificationTest {
             )
         )
     }
+
+    @Test
+    fun experimentalDeepFlickDetectsStage1Stage2WithHysteresisAndCancel() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // Flick UP (ふ): normal 28dp -> NONE; deep 50dp -> DAKUTEN (ぶ); deeper 76dp -> HANDAKUTEN (ぷ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-25f))
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-50f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+
+        // Hysteresis holds DAKUTEN at 42dp (> 39dp exit), clears cleanly below 39dp
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-42f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-32f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Push all the way to 76dp -> HANDAKUTEN (ぷ / っ / ぅ)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-76f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // Returning all the way to center unlocks cleanly
+        val unlock = tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(1f), px(-2f), density, 23f)
+        assertTrue(unlock.unlockedToCenter)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Also verify LEFT flick axis (ひ -> び -> ぴ)
+        tracker.lock(FlickDirection.LEFT, px(-25f), px(0f))
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(-50f), px(2f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(-78f), px(2f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalReturnFlickDetectsSingleAndDoublePistonReturns() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // Flick UP (つ): stay out -> NONE; snap back to center -> DAKUTEN (づ); push out & snap back -> HANDAKUTEN (っ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(-32f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Return 1 to center (MUST NOT unlock to CENTER — returning IS the trigger!)
+        val ret1 = tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(1f), px(-4f), density, 23f)
+        assertFalse(ret1.unlockedToCenter)
+        assertTrue(tracker.isLocked)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // Push out 2nd time -> stays DAKUTEN while out
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(-24f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // Return 2 (even slightly overshooting center to +3dp) -> HANDAKUTEN!
+        val ret2 = tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(3f), density, 23f)
+        assertFalse(ret2.unlockedToCenter)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // Verify RIGHT flick axis (へ -> べ -> ぺ)
+        tracker.lock(FlickDirection.RIGHT, px(26f), px(0f))
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(30f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(5f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(25f), px(0f), density, 23f)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(2f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+    }
 }
