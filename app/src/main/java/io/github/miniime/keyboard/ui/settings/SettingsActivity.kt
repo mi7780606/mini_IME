@@ -1,9 +1,12 @@
 package io.github.miniime.keyboard.ui.settings
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,16 +28,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import io.github.miniime.keyboard.BuildConfig
 import io.github.miniime.keyboard.MiniImeApplication
 import io.github.miniime.keyboard.R
 import io.github.miniime.keyboard.data.ImeSettings
@@ -118,6 +125,10 @@ class SettingsActivity : ComponentActivity() {
         const val EXTRA_PREFILL_DICT_READING = "prefill_dict_reading"
         const val EXTRA_PREFILL_DICT_WORD = "prefill_dict_word"
         const val EXTRA_CLOSE_ON_DICT_SAVE = "close_on_dict_save"
+        const val FEEDBACK_FORM_URL =
+            "https://docs.google.com/forms/d/e/1FAIpQLSfvdNNL2WTGU_RJIADFw6EIv3bsNA6kSZFKKI2jfEaJNu-GPA/viewform"
+        const val RELEASES_URL =
+            "https://github.com/mi7780606/mini_IME/releases"
         internal const val MAX_PREFILL_READING_CHARS = 64
         internal const val MAX_PREFILL_WORD_CHARS = 128
         private val VALID_ROUTES = setOf(
@@ -579,9 +590,45 @@ private fun SettingsHomeScreen(
                         )
                     }
                 }
+            }
+
+            item {
+                HomeCategoryLabel("サポート・アップデート")
+                Card {
+                    Column {
+                        NavMenuRow(
+                            icon = Icons.Default.SystemUpdate,
+                            title = "アップデート情報を確認",
+                            subtitle = "現在 v${BuildConfig.VERSION_NAME} ・ GitHub Releases で最新バージョンや更新内容を確認（外部ブラウザ）",
+                            trailingExternal = true,
+                            onClick = { openExternalUrl(context, SettingsActivity.RELEASES_URL) }
+                        )
+                        HorizontalDivider()
+                        NavMenuRow(
+                            icon = Icons.Default.Feedback,
+                            title = "匿名フィードバック / 感想を送る",
+                            subtitle = "不具合報告や要望・感想を匿名フォームから送信（外部ブラウザ・自動送信なし）",
+                            trailingExternal = true,
+                            onClick = { openExternalUrl(context, SettingsActivity.FEEDBACK_FORM_URL) }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    val opened = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+    if (!opened) {
+        Toast.makeText(context, "外部ブラウザを開けませんでした", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -601,12 +648,25 @@ private fun NavMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    trailingExternal: Boolean = false,
     onClick: () -> Unit
 ) {
     ListItem(
         leadingContent = { Icon(icon, contentDescription = null) },
         headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
         supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
+        trailingContent = if (trailingExternal) {
+            {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "外部ブラウザで開く",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
