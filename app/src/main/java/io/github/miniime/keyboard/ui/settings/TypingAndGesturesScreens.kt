@@ -569,6 +569,14 @@ fun GboardWuGesturesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (activeLongPressMode != LongPressDakutenMode.OFF) {
+                    SwitchSettingRow(
+                        title = "フリック時は長押し判定を無効にする",
+                        subtitle = "タップ（中央の文字）のみ長押しを有効にし、フリック先での長押し誤発動を防ぎます",
+                        checked = settings.experimentalLongPressDisableOnFlick,
+                        onCheckedChange = { v -> onUpdate { it.copy(experimentalLongPressDisableOnFlick = v) } }
+                    )
+                }
             }
             item {
                 Column(
@@ -2246,7 +2254,7 @@ private fun ExperimentalDakutenTestPad(
                                 cancelLp()
                                 val s = latestSettings
                                 val mode = s.effectiveLongPressDakutenMode()
-                                if (mode == LongPressDakutenMode.OFF || isHoldSlide) return
+                                if (!s.isLongPressModifierAllowedForDirection(forDir) || isHoldSlide) return
                                 val baseCh = grp.charFor(forDir)
                                 val f = s.experimentalKanaModifierFilter()
                                 if (!FlickAndRomajiTables.hasPrimaryKanaModifier(baseCh, f)) return
@@ -2463,7 +2471,7 @@ private fun ExperimentalDakutenTestPad(
                                                         FlickAndRomajiTables.hasSecondaryKanaModifier(baseCh, f)
                                                     haptic.performHapticFeedback(if (strong) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
                                                 }
-                                            } else if (curLpMode != LongPressDakutenMode.OFF && curMod == KanaVoicingModifier.NONE) {
+                                            } else if (s.isLongPressModifierAllowedForDirection(curDir) && curMod == KanaVoicingModifier.NONE) {
                                                 val drift = hypot((pos.x - settlePos.x).toDouble(), (pos.y - settlePos.y).toDouble()).toFloat()
                                                 if (drift > FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP * density.density) {
                                                     settlePos = pos
@@ -2499,7 +2507,7 @@ private fun ExperimentalDakutenTestPad(
                                                 }
                                                 scheduleLp(curDir)
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            } else if (curLpMode != LongPressDakutenMode.OFF && curMod == KanaVoicingModifier.NONE) {
+                                            } else if (s.isLongPressModifierAllowedForDirection(curDir) && curMod == KanaVoicingModifier.NONE) {
                                                 val drift = hypot((pos.x - settlePos.x).toDouble(), (pos.y - settlePos.y).toDouble()).toFloat()
                                                 if (drift > FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP * density.density) {
                                                     settlePos = pos

@@ -2913,6 +2913,21 @@ class AuditFixesVerificationTest {
         assertEquals(LongPressDakutenMode.OFF, ImeSettings().effectiveLongPressDakutenMode())
         assertEquals(LongPressDakutenMode.AUTO_CYCLE, ImeSettings(experimentalLongPressDakutenEnabled = true).effectiveLongPressDakutenMode())
         assertEquals(LongPressDakutenMode.HOLD_SLIDE, ImeSettings(experimentalLongPressDakutenMode = LongPressDakutenMode.HOLD_SLIDE).effectiveLongPressDakutenMode())
+
+        // Disable-on-flick option restricts long-press strictly to CENTER taps
+        val lpAll = ImeSettings(
+            experimentalLongPressDakutenMode = LongPressDakutenMode.AUTO_CYCLE,
+            experimentalLongPressDisableOnFlick = false
+        )
+        assertTrue(lpAll.isLongPressModifierAllowedForDirection(FlickDirection.CENTER))
+        assertTrue(lpAll.isLongPressModifierAllowedForDirection(FlickDirection.UP))
+
+        val lpTapOnly = lpAll.copy(experimentalLongPressDisableOnFlick = true)
+        assertTrue(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.CENTER))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.LEFT))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.UP))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.RIGHT))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.DOWN))
     }
 
     @Test

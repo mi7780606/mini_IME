@@ -201,7 +201,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
             val ptr = activePointers[dakutenLongPressPointerId] ?: return
             val action = ptr.key.action as? KeyAction.Flick12Key ?: return
             val lpMode = settings.effectiveLongPressDakutenMode()
-            if (lpMode == LongPressDakutenMode.OFF) return
+            if (!settings.isLongPressModifierAllowedForDirection(ptr.flickDirection)) return
             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(action.groupIndex) ?: return
             val baseChar = group.charFor(ptr.flickDirection)
             val filter = settings.experimentalKanaModifierFilter()
@@ -1275,7 +1275,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                             listener?.onHapticFeedback(isActualStage2)
                             invalidate()
                         }
-                    } else if (lpMode != LongPressDakutenMode.OFF && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                    } else if (settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) && ptr.voicingModifier == KanaVoicingModifier.NONE) {
                         val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
                         if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
                             ptr.longPressSettleX = x
@@ -1312,7 +1312,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         scheduleDakutenLongPressIfApplicable(ptr)
                         listener?.onHapticFeedback(false)
                         invalidate()
-                    } else if (lpMode != LongPressDakutenMode.OFF && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                    } else if (settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) && ptr.voicingModifier == KanaVoicingModifier.NONE) {
                         val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
                         if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
                             ptr.longPressSettleX = x
@@ -1704,7 +1704,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
     private fun scheduleDakutenLongPressIfApplicable(ptr: ActivePointer) {
         val lpMode = settings.effectiveLongPressDakutenMode()
-        if (lpMode == LongPressDakutenMode.OFF || ptr.holdSlideActive) {
+        if (!settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) || ptr.holdSlideActive) {
             if (dakutenLongPressPointerId == ptr.pointerId) {
                 cancelDakutenLongPressTimer()
             }

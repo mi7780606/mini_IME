@@ -3,6 +3,7 @@ package io.github.miniime.keyboard.data
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import io.github.miniime.keyboard.R
+import io.github.miniime.keyboard.engine.FlickDirection
 import io.github.miniime.keyboard.engine.KanaModifierFilter
 import io.github.miniime.keyboard.engine.KeyboardInputMode
 import kotlinx.serialization.Serializable
@@ -214,6 +215,7 @@ data class ImeSettings(
     // --- Experimental 12-Key Dakuten / Handakuten / Small-Kana Gestures (default OFF) ---
     val experimentalLongPressDakutenEnabled: Boolean = false,
     val experimentalLongPressDakutenMode: LongPressDakutenMode = LongPressDakutenMode.OFF,
+    val experimentalLongPressDisableOnFlick: Boolean = false,
     val experimentalPostFlickDakutenMode: PostFlickDakutenMode = PostFlickDakutenMode.OFF,
     val experimentalUnifiedModifierAiJudgeEnabled: Boolean = false,
     val experimentalGestureSmallVowelRowEnabled: Boolean = true,
@@ -264,6 +266,10 @@ data class ImeSettings(
         experimentalLongPressDakutenEnabled -> LongPressDakutenMode.AUTO_CYCLE
         else -> LongPressDakutenMode.OFF
     }
+
+    fun isLongPressModifierAllowedForDirection(direction: FlickDirection): Boolean =
+        effectiveLongPressDakutenMode() != LongPressDakutenMode.OFF &&
+            (!experimentalLongPressDisableOnFlick || direction == FlickDirection.CENTER)
 
     fun experimentalKanaModifierFilter(): KanaModifierFilter = KanaModifierFilter(
         allowSmallVowelRow = experimentalGestureSmallVowelRowEnabled,
