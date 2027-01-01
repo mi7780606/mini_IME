@@ -6,6 +6,7 @@ import io.github.miniime.keyboard.R
 import io.github.miniime.keyboard.engine.FlickDirection
 import io.github.miniime.keyboard.engine.KanaModifierFilter
 import io.github.miniime.keyboard.engine.KeyboardInputMode
+import io.github.miniime.keyboard.ime.ExperimentalDakutenTuning
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -223,6 +224,12 @@ data class ImeSettings(
     val experimentalGestureSmallTsuEnabled: Boolean = true,
     val experimentalGestureSmallYaRowEnabled: Boolean = true,
     val experimentalGestureSmallWaEnabled: Boolean = true,
+    val experimentalLongPressDelayMs: Int = 300,
+    val experimentalHoldSlideDistanceDp: Float = 16f,
+    val experimentalCircularTurnAngleDeg: Float = 46f,
+    val experimentalSlideRoundTripDistanceDp: Float = 14f,
+    val experimentalDeepFlickExtraDistanceDp: Float = 24f,
+    val experimentalReturnFlickPullbackDp: Float = 12f,
 
     // --- Toolbar & Utilities (all toggleable) ---
     val toolbarItems: List<ToolbarActionId> = defaultToolbarItems(),
@@ -270,6 +277,15 @@ data class ImeSettings(
     fun isLongPressModifierAllowedForDirection(direction: FlickDirection): Boolean =
         effectiveLongPressDakutenMode() != LongPressDakutenMode.OFF &&
             (!experimentalLongPressDisableOnFlick || direction == FlickDirection.CENTER)
+
+    fun experimentalDakutenTuning(): ExperimentalDakutenTuning = ExperimentalDakutenTuning(
+        longPressDelayMs = experimentalLongPressDelayMs,
+        holdSlideDistanceDp = experimentalHoldSlideDistanceDp,
+        circularTurnAngleDeg = experimentalCircularTurnAngleDeg,
+        slideRoundTripDistanceDp = experimentalSlideRoundTripDistanceDp,
+        deepFlickExtraDistanceDp = experimentalDeepFlickExtraDistanceDp,
+        returnFlickPullbackDp = experimentalReturnFlickPullbackDp
+    )
 
     fun experimentalKanaModifierFilter(): KanaModifierFilter = KanaModifierFilter(
         allowSmallVowelRow = experimentalGestureSmallVowelRowEnabled,

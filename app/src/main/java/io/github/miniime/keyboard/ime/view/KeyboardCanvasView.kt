@@ -233,7 +233,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
                             FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
                         ) {
                             dakutenLongPressTargetStage = 2
-                            handler.postDelayed(this, FlickDakutenGesturePhysics.LONG_PRESS_HANDAKUTEN_STAGE2_MS)
+                            val stage2Ms = (settings.experimentalLongPressDelayMs + 40).coerceIn(180, 640).toLong()
+                            handler.postDelayed(this, stage2Ms)
                         }
                     }
                 }
@@ -1244,7 +1245,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         current = ptr.voicingModifier,
                         baseChar = baseChar,
                         filter = filter,
-                        density = density
+                        density = density,
+                        enterDistanceDp = settings.experimentalHoldSlideDistanceDp
                     )
                     if (nextMod != ptr.voicingModifier) {
                         ptr.voicingModifier = nextMod
@@ -1261,7 +1263,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         rotDxPx = rotDx,
                         rotDyPx = rotDy,
                         density = density,
-                        baseThresholdDp = settings.flickSensitivityDp
+                        baseThresholdDp = settings.flickSensitivityDp,
+                        tuning = settings.experimentalDakutenTuning()
                     )
                     if (res.unlockedToCenter) {
                         ptr.flickDirection = FlickDirection.CENTER
@@ -1787,11 +1790,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
         if (FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, settings.experimentalKanaModifierFilter())) {
             dakutenLongPressPointerId = ptr.pointerId
             dakutenLongPressTargetStage = 1
-            val delayMs = if (lpMode == LongPressDakutenMode.HOLD_SLIDE) {
-                FlickDakutenGesturePhysics.HOLD_SLIDE_ACTIVATE_MS
-            } else {
-                FlickDakutenGesturePhysics.LONG_PRESS_DAKUTEN_MS
-            }
+            val delayMs = settings.experimentalLongPressDelayMs.coerceIn(150, 600).toLong()
             handler.postDelayed(dakutenLongPressRunnable, delayMs)
         }
     }

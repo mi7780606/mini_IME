@@ -677,6 +677,138 @@ fun GboardWuGesturesScreen(
                 }
             }
             item {
+                val activeLp = settings.effectiveLongPressDakutenMode()
+                val activePost = settings.experimentalPostFlickDakutenMode
+                val isDefaultTuning = settings.experimentalLongPressDelayMs == 300 &&
+                    settings.experimentalHoldSlideDistanceDp == 16f &&
+                    settings.experimentalCircularTurnAngleDeg == 46f &&
+                    settings.experimentalSlideRoundTripDistanceDp == 14f &&
+                    settings.experimentalDeepFlickExtraDistanceDp == 24f &&
+                    settings.experimentalReturnFlickPullbackDp == 12f
+                val tuningSubtitle = buildString {
+                    append("長押し ${settings.experimentalLongPressDelayMs}ms")
+                    when (activePost) {
+                        PostFlickDakutenMode.CIRCULAR_TURN ->
+                            append(" ・ 回転 ${settings.experimentalCircularTurnAngleDeg.roundToInt()}°")
+                        PostFlickDakutenMode.PERPENDICULAR_SLIDE ->
+                            append(" ・ 往復 ${settings.experimentalSlideRoundTripDistanceDp.roundToInt()}dp")
+                        PostFlickDakutenMode.DEEP_FLICK ->
+                            append(" ・ 2段階 +${settings.experimentalDeepFlickExtraDistanceDp.roundToInt()}dp")
+                        PostFlickDakutenMode.RETURN_FLICK ->
+                            append(" ・ 戻し ${settings.experimentalReturnFlickPullbackDp.roundToInt()}dp")
+                        PostFlickDakutenMode.OFF -> {
+                            if (activeLp == LongPressDakutenMode.HOLD_SLIDE) {
+                                append(" ・ スライド ${settings.experimentalHoldSlideDistanceDp.roundToInt()}dp")
+                            }
+                        }
+                    }
+                }
+                ExpandableSettingsSection(
+                    title = "感度の詳細設定（時間・角度・距離）",
+                    subtitle = tuningSubtitle
+                ) {
+                    SliderSettingRow(
+                        title = if (activeLp != LongPressDakutenMode.OFF) {
+                            "長押し（ホールド）の発動時間（使用中）"
+                        } else {
+                            "長押し（ホールド）の発動時間"
+                        },
+                        valueLabel = "${settings.experimentalLongPressDelayMs} ms",
+                        value = settings.experimentalLongPressDelayMs.toFloat(),
+                        valueRange = 150f..600f,
+                        formatLabel = { "${(it / 10f).roundToInt() * 10} ms" },
+                        onValueChange = { v ->
+                            val snapped = ((v / 10f).roundToInt() * 10).coerceIn(150, 600)
+                            onUpdate { it.copy(experimentalLongPressDelayMs = snapped) }
+                        }
+                    )
+                    SliderSettingRow(
+                        title = if (activeLp == LongPressDakutenMode.HOLD_SLIDE) {
+                            "ホールド→スライドの判定距離（使用中）"
+                        } else {
+                            "ホールド→スライドの判定距離"
+                        },
+                        valueLabel = "${settings.experimentalHoldSlideDistanceDp.roundToInt()} dp",
+                        value = settings.experimentalHoldSlideDistanceDp,
+                        valueRange = 8f..36f,
+                        formatLabel = { "${it.roundToInt()} dp" },
+                        onValueChange = { v -> onUpdate { it.copy(experimentalHoldSlideDistanceDp = v.roundToInt().toFloat()) } }
+                    )
+                    SliderSettingRow(
+                        title = if (activePost == PostFlickDakutenMode.CIRCULAR_TURN) {
+                            "指を回す：回転の判定角度（使用中）"
+                        } else {
+                            "指を回す：回転の判定角度"
+                        },
+                        valueLabel = "${settings.experimentalCircularTurnAngleDeg.roundToInt()}°",
+                        value = settings.experimentalCircularTurnAngleDeg,
+                        valueRange = 25f..90f,
+                        formatLabel = { "${it.roundToInt()}°" },
+                        onValueChange = { v -> onUpdate { it.copy(experimentalCircularTurnAngleDeg = v.roundToInt().toFloat()) } }
+                    )
+                    SliderSettingRow(
+                        title = if (activePost == PostFlickDakutenMode.PERPENDICULAR_SLIDE) {
+                            "往復スライド：1片道の判定距離（使用中）"
+                        } else {
+                            "往復スライド：1片道の判定距離"
+                        },
+                        valueLabel = "${settings.experimentalSlideRoundTripDistanceDp.roundToInt()} dp",
+                        value = settings.experimentalSlideRoundTripDistanceDp,
+                        valueRange = 8f..32f,
+                        formatLabel = { "${it.roundToInt()} dp" },
+                        onValueChange = { v -> onUpdate { it.copy(experimentalSlideRoundTripDistanceDp = v.roundToInt().toFloat()) } }
+                    )
+                    SliderSettingRow(
+                        title = if (activePost == PostFlickDakutenMode.DEEP_FLICK) {
+                            "2段階フリック：追加の伸ばし距離（使用中）"
+                        } else {
+                            "2段階フリック：追加の伸ばし距離"
+                        },
+                        valueLabel = "+${settings.experimentalDeepFlickExtraDistanceDp.roundToInt()} dp",
+                        value = settings.experimentalDeepFlickExtraDistanceDp,
+                        valueRange = 12f..48f,
+                        formatLabel = { "+${it.roundToInt()} dp" },
+                        onValueChange = { v -> onUpdate { it.copy(experimentalDeepFlickExtraDistanceDp = v.roundToInt().toFloat()) } }
+                    )
+                    SliderSettingRow(
+                        title = if (activePost == PostFlickDakutenMode.RETURN_FLICK) {
+                            "フリック戻し：引き戻しの判定距離（使用中）"
+                        } else {
+                            "フリック戻し：引き戻しの判定距離"
+                        },
+                        valueLabel = "${settings.experimentalReturnFlickPullbackDp.roundToInt()} dp",
+                        value = settings.experimentalReturnFlickPullbackDp,
+                        valueRange = 6f..28f,
+                        formatLabel = { "${it.roundToInt()} dp" },
+                        onValueChange = { v -> onUpdate { it.copy(experimentalReturnFlickPullbackDp = v.roundToInt().toFloat()) } }
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        OutlinedButton(
+                            enabled = !isDefaultTuning,
+                            onClick = {
+                                onUpdate {
+                                    it.copy(
+                                        experimentalLongPressDelayMs = 300,
+                                        experimentalHoldSlideDistanceDp = 16f,
+                                        experimentalCircularTurnAngleDeg = 46f,
+                                        experimentalSlideRoundTripDistanceDp = 14f,
+                                        experimentalDeepFlickExtraDistanceDp = 24f,
+                                        experimentalReturnFlickPullbackDp = 12f
+                                    )
+                                }
+                            }
+                        ) {
+                            Text("感度をデフォルトに戻す")
+                        }
+                    }
+                }
+            }
+            item {
                 ExperimentalDakutenTestPad(
                     settings = settings,
                     modifier = Modifier
@@ -2259,8 +2391,9 @@ private fun ExperimentalDakutenTestPad(
                                 val f = s.experimentalKanaModifierFilter()
                                 if (!FlickAndRomajiTables.hasPrimaryKanaModifier(baseCh, f)) return
                                 lpJob = coroutineScope.launch {
+                                    val delayMs = s.experimentalLongPressDelayMs.coerceIn(150, 600).toLong()
                                     if (mode == LongPressDakutenMode.HOLD_SLIDE) {
-                                        delay(FlickDakutenGesturePhysics.HOLD_SLIDE_ACTIVATE_MS)
+                                        delay(delayMs)
                                         isHoldSlide = true
                                         holdAnchor = lastPos
                                         curMod = KanaVoicingModifier.NONE
@@ -2270,7 +2403,7 @@ private fun ExperimentalDakutenTestPad(
                                         triggerSource = "ホールド完了（→濁 / ↑半 / ←小 へスライド）"
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     } else {
-                                        delay(FlickDakutenGesturePhysics.LONG_PRESS_DAKUTEN_MS)
+                                        delay(delayMs)
                                         if (curMod == KanaVoicingModifier.NONE) {
                                             curMod = KanaVoicingModifier.DAKUTEN
                                             activeModifier = curMod
@@ -2279,7 +2412,8 @@ private fun ExperimentalDakutenTestPad(
                                             if (!s.experimentalUnifiedModifierAiJudgeEnabled &&
                                                 FlickAndRomajiTables.hasSecondaryKanaModifier(baseCh, f)
                                             ) {
-                                                delay(FlickDakutenGesturePhysics.LONG_PRESS_HANDAKUTEN_STAGE2_MS)
+                                                val stage2Ms = (s.experimentalLongPressDelayMs + 40).coerceIn(180, 640).toLong()
+                                                delay(stage2Ms)
                                                 if (curMod == KanaVoicingModifier.DAKUTEN) {
                                                     curMod = KanaVoicingModifier.HANDAKUTEN
                                                     activeModifier = curMod
@@ -2333,7 +2467,8 @@ private fun ExperimentalDakutenTestPad(
                                                 current = curMod,
                                                 baseChar = baseCh,
                                                 filter = f,
-                                                density = density.density
+                                                density = density.density,
+                                                enterDistanceDp = s.experimentalHoldSlideDistanceDp
                                             )
                                         } else if (curPostMode != PostFlickDakutenMode.OFF && postTracker.isLocked) {
                                             val res = postTracker.update(
@@ -2341,7 +2476,8 @@ private fun ExperimentalDakutenTestPad(
                                                 rotDxPx = dx,
                                                 rotDyPx = dy,
                                                 density = density.density,
-                                                baseThresholdDp = threshold
+                                                baseThresholdDp = threshold,
+                                                tuning = s.experimentalDakutenTuning()
                                             )
                                             if (res.unlockedToCenter) {
                                                 curDir = FlickDirection.CENTER
@@ -2408,7 +2544,8 @@ private fun ExperimentalDakutenTestPad(
                                                 current = curMod,
                                                 baseChar = baseCh,
                                                 filter = f,
-                                                density = density.density
+                                                density = density.density,
+                                                enterDistanceDp = s.experimentalHoldSlideDistanceDp
                                             )
                                             if (nextMod != curMod) {
                                                 curMod = nextMod
@@ -2429,7 +2566,8 @@ private fun ExperimentalDakutenTestPad(
                                                 rotDxPx = dx,
                                                 rotDyPx = dy,
                                                 density = density.density,
-                                                baseThresholdDp = threshold
+                                                baseThresholdDp = threshold,
+                                                tuning = s.experimentalDakutenTuning()
                                             )
                                             if (res.unlockedToCenter) {
                                                 curDir = FlickDirection.CENTER
@@ -2640,8 +2778,8 @@ private fun ExperimentalDakutenTestPad(
                             )
                         )
                         if (postMode == PostFlickDakutenMode.DEEP_FLICK) {
-                            val deep1Px = (settings.flickSensitivityDp + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE1_EXTRA_DP)
-                                .coerceIn(38f, 62f) * density.density
+                            val deep1Px = (settings.flickSensitivityDp + settings.experimentalDeepFlickExtraDistanceDp)
+                                .coerceIn(26f, 84f) * density.density
                             drawCircle(
                                 color = tertiaryColor.copy(alpha = 0.25f),
                                 radius = deep1Px,

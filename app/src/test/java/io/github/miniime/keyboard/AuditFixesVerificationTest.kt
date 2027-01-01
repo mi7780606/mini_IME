@@ -27,6 +27,7 @@ import io.github.miniime.keyboard.engine.ZenzaiPromptFormatter
 import io.github.miniime.keyboard.engine.ZenzaiStatus
 import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
 import io.github.miniime.keyboard.ime.ConversionCycler
+import io.github.miniime.keyboard.ime.ExperimentalDakutenTuning
 import io.github.miniime.keyboard.ime.FlickDakutenGesturePhysics
 import io.github.miniime.keyboard.ime.InputConnectionController
 import io.github.miniime.keyboard.ime.JapaneseEnglishCandidateHelper
@@ -3036,5 +3037,72 @@ class AuditFixesVerificationTest {
         val mlStops = mutableListOf(multiLine.length)
         assertTrue(InputConnectionController.stepPreviewStops(multiLine, mlStops, 1))
         assertEquals("\n", multiLine.substring(mlStops.last(), multiLine.length))
+    }
+
+    @Test
+    fun experimentalDakutenCustomTuningScalesAngleDistancesAndSanitizesSafely() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val filter = ImeSettings().experimentalKanaModifierFilter()
+
+        // 1) Custom circular turn angle: 30° triggers on a ~36° clockwise turn where 70° stays NONE
+        val sensitiveTurn = ExperimentalDakutenTuning(circularTurnAngleDeg = 30f)
+        val heavyTurn = ExperimentalDakutenTuning(circularTurnAngleDeg = 70f)
+        val t1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        t1.update(PostFlickDakutenMode.CIRCULAR_TURN, px(18f), px(-22f), density, 23f, sensitiveTurn)
+        assertEquals(KanaVoicingModifier.DAKUTEN, t1.voicing)
+        val t2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        t2.update(PostFlickDakutenMode.CIRCULAR_TURN, px(18f), px(-22f), density, 23f, heavyTurn)
+        assertEquals(KanaVoicingModifier.NONE, t2.voicing)
+
+        // 2) Custom deep-flick extra distance: +14dp triggers at 40dp, whereas +36dp does NOT
+        val shortDeep = ExperimentalDakutenTuning(deepFlickExtraDistanceDp = 14f)
+        val longDeep = ExperimentalDakutenTuning(deepFlickExtraDistanceDp = 36f)
+        val d1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-24f)) }
+        d1.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-40f), density, 23f, shortDeep)
+        assertEquals(KanaVoicingModifier.DAKUTEN, d1.voicing)
+        val d2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-24f)) }
+        d2.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-40f), density, 23f, longDeep)
+        assertEquals(KanaVoicingModifier.NONE, d2.voicing)
+
+        // 3) Custom round-trip slide distance: 9dp triggers on 10dp round-trip, whereas 24dp stays NONE
+        val shortSlide = ExperimentalDakutenTuning(slideRoundTripDistanceDp = 9f)
+        val wideSlide = ExperimentalDakutenTuning(slideRoundTripDistanceDp = 24f)
+        val s1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        s1.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(11f), px(-28f), density, 23f, shortSlide)
+        s1.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(1f), px(-28f), density, 23f, shortSlide)
+        assertEquals(KanaVoicingModifier.DAKUTEN, s1.voicing)
+        val s2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        s2.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(11f), px(-28f), density, 23f, wideSlide)
+        s2.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(1f), px(-28f), density, 23f, wideSlide)
+        assertEquals(KanaVoicingModifier.NONE, s2.voicing)
+
+        // 4) Custom hold-slide distance: 10dp triggers at 12dp slide, whereas 26dp stays NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(12f), 0f, KanaVoicingModifier.NONE, "は", filter, density, enterDistanceDp = 10f)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(12f), 0f, KanaVoicingModifier.NONE, "は", filter, density, enterDistanceDp = 26f)
+        )
+
+        // 5) SettingsRepository.sanitize clamps out-of-range experimental tuning values safely
+        val clamped = SettingsRepository.sanitize(
+            ImeSettings(
+                experimentalLongPressDelayMs = 20,
+                experimentalHoldSlideDistanceDp = 2f,
+                experimentalCircularTurnAngleDeg = 180f,
+                experimentalSlideRoundTripDistanceDp = 100f,
+                experimentalDeepFlickExtraDistanceDp = 1f,
+                experimentalReturnFlickPullbackDp = 99f
+            )
+        )
+        assertEquals(150, clamped.experimentalLongPressDelayMs)
+        assertEquals(8f, clamped.experimentalHoldSlideDistanceDp, 0.001f)
+        assertEquals(90f, clamped.experimentalCircularTurnAngleDeg, 0.001f)
+        assertEquals(32f, clamped.experimentalSlideRoundTripDistanceDp, 0.001f)
+        assertEquals(12f, clamped.experimentalDeepFlickExtraDistanceDp, 0.001f)
+        assertEquals(28f, clamped.experimentalReturnFlickPullbackDp, 0.001f)
     }
 }

@@ -23,8 +23,21 @@ import kotlin.math.max
  *    Uses dynamic apex tracking along the initial flick ray so naturally angled straight flicks
  *    never false-trigger perpendicular slides.
  */
+data class ExperimentalDakutenTuning(
+    val longPressDelayMs: Int = 300,
+    val holdSlideDistanceDp: Float = 16f,
+    val circularTurnAngleDeg: Float = 46f,
+    val slideRoundTripDistanceDp: Float = 14f,
+    val deepFlickExtraDistanceDp: Float = 24f,
+    val returnFlickPullbackDp: Float = 12f
+) {
+    companion object {
+        val DEFAULT = ExperimentalDakutenTuning()
+    }
+}
+
 object FlickDakutenGesturePhysics {
-    const val LONG_PRESS_DAKUTEN_MS = 320L
+    const val LONG_PRESS_DAKUTEN_MS = 300L
     const val LONG_PRESS_HANDAKUTEN_STAGE2_MS = 340L
     const val LONG_PRESS_STILL_TOLERANCE_DP = 10f
 
@@ -46,16 +59,19 @@ object FlickDakutenGesturePhysics {
         current: KanaVoicingModifier,
         baseChar: String,
         filter: KanaModifierFilter,
-        density: Float
+        density: Float,
+        enterDistanceDp: Float = HOLD_SLIDE_ENTER_DP
     ): KanaVoicingModifier {
         val safeDensity = density.coerceAtLeast(1f)
         val dxDp = dxPx / safeDensity
         val dyDp = dyPx / safeDensity
         val distDp = hypot(dxDp.toDouble(), dyDp.toDouble()).toFloat()
-        if (distDp < HOLD_SLIDE_EXIT_DP) {
+        val enterDp = enterDistanceDp.coerceIn(8f, 36f)
+        val exitDp = (enterDp * 0.5f).coerceIn(5f, 14f)
+        if (distDp < exitDp) {
             return KanaVoicingModifier.NONE
         }
-        if (distDp < HOLD_SLIDE_ENTER_DP) {
+        if (distDp < enterDp) {
             return current
         }
         return if (abs(dxDp) >= abs(dyDp)) {
@@ -203,7 +219,8 @@ class PostFlickDakutenTracker {
         rotDxPx: Float,
         rotDyPx: Float,
         density: Float,
-        baseThresholdDp: Float
+        baseThresholdDp: Float,
+        tuning: ExperimentalDakutenTuning = ExperimentalDakutenTuning.DEFAULT
     ): UpdateResult {
         if (!isLocked || mode == PostFlickDakutenMode.OFF) {
             return UpdateResult(unlockedToCenter = false, voicing = voicing, voicingChanged = false)
@@ -232,10 +249,10 @@ class PostFlickDakutenTracker {
 
         val prevVoicing = voicing
         val nextVoicing = when (mode) {
-            PostFlickDakutenMode.CIRCULAR_TURN -> evaluateCircularTurn(rotDxPx, rotDyPx, distDp, safeDensity)
-            PostFlickDakutenMode.PERPENDICULAR_SLIDE -> evaluatePerpendicularSlide(rotDxPx, rotDyPx, safeDensity)
-            PostFlickDakutenMode.DEEP_FLICK -> evaluateDeepFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp)
-            PostFlickDakutenMode.RETURN_FLICK -> evaluateReturnFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp)
+            PostFlickDakutenMode.CIRCULAR_TURN -> evaluateCircularTurn(rotDxPx, rotDyPx, distDp, safeDensity, tuning)
+            PostFlickDakutenMode.PERPENDICULAR_SLIDE -> evaluatePerpendicularSlide(rotDxPx, rotDyPx, safeDensity, tuning)
+            PostFlickDakutenMode.DEEP_FLICK -> evaluateDeepFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp, tuning)
+            PostFlickDakutenMode.RETURN_FLICK -> evaluateReturnFlick(rotDxPx, rotDyPx, safeDensity, baseThresholdDp, tuning)
             PostFlickDakutenMode.OFF -> KanaVoicingModifier.NONE
         }
         lastX = rotDxPx
@@ -252,7 +269,8 @@ class PostFlickDakutenTracker {
         rotDxPx: Float,
         rotDyPx: Float,
         distDp: Float,
-        safeDensity: Float
+        safeDensity: Float,
+        tuning: ExperimentalDakutenTuning
     ): KanaVoicingModifier {
         // 1) Orbit angle around touch-down origin (Android screen coords: +X right, +Y down => +angle is clockwise / 右回り)
         if (distDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_RADIUS_DP) {
@@ -290,29 +308,36 @@ class PostFlickDakutenTracker {
             polyAnchorY = rotDyPx
         }
 
-        val orbitCw = accumulatedOriginAngleDeg >= FlickDakutenGesturePhysics.CIRCULAR_ENTER_ANGLE_DEG &&
-            tangentialArcDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_ARC_DP
-        val orbitCcw = accumulatedOriginAngleDeg <= -FlickDakutenGesturePhysics.CIRCULAR_ENTER_ANGLE_DEG &&
-            tangentialArcDp >= FlickDakutenGesturePhysics.CIRCULAR_MIN_ARC_DP
+        val enterAngleDeg = tuning.circularTurnAngleDeg.coerceIn(25f, 90f)
+        val scale = enterAngleDeg / FlickDakutenGesturePhysics.CIRCULAR_ENTER_ANGLE_DEG
+        val exitAngleDeg = (enterAngleDeg * 0.44f).coerceIn(10f, 40f)
+        val minArcDp = (FlickDakutenGesturePhysics.CIRCULAR_MIN_ARC_DP * scale).coerceIn(10f, 30f)
+        val tangentEnterDeg = (FlickDakutenGesturePhysics.CIRCULAR_TANGENT_ENTER_DEG * scale).coerceIn(65f, 175f)
+        val tangentExitDeg = (tangentEnterDeg * 0.48f).coerceIn(30f, 85f)
+        val tangentMinPathDp = (FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PATH_DP * scale).coerceIn(16f, 44f)
+        val tangentMinPerpDp = (FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PERP_DP * scale).coerceIn(7f, 20f)
 
-        val loopCw = accumulatedTangentTurnDeg >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_ENTER_DEG &&
-            postLockPathDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PATH_DP &&
-            maxPerpFromRayDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PERP_DP
-        val loopCcw = accumulatedTangentTurnDeg <= -FlickDakutenGesturePhysics.CIRCULAR_TANGENT_ENTER_DEG &&
-            postLockPathDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PATH_DP &&
-            maxPerpFromRayDp >= FlickDakutenGesturePhysics.CIRCULAR_TANGENT_MIN_PERP_DP
+        val orbitCw = accumulatedOriginAngleDeg >= enterAngleDeg && tangentialArcDp >= minArcDp
+        val orbitCcw = accumulatedOriginAngleDeg <= -enterAngleDeg && tangentialArcDp >= minArcDp
+
+        val loopCw = accumulatedTangentTurnDeg >= tangentEnterDeg &&
+            postLockPathDp >= tangentMinPathDp &&
+            maxPerpFromRayDp >= tangentMinPerpDp
+        val loopCcw = accumulatedTangentTurnDeg <= -tangentEnterDeg &&
+            postLockPathDp >= tangentMinPathDp &&
+            maxPerpFromRayDp >= tangentMinPerpDp
 
         return when {
             orbitCw || loopCw -> KanaVoicingModifier.DAKUTEN
             orbitCcw || loopCcw -> KanaVoicingModifier.HANDAKUTEN
             voicing == KanaVoicingModifier.DAKUTEN &&
-                accumulatedOriginAngleDeg < FlickDakutenGesturePhysics.CIRCULAR_EXIT_ANGLE_DEG &&
-                accumulatedTangentTurnDeg < FlickDakutenGesturePhysics.CIRCULAR_TANGENT_EXIT_DEG -> {
+                accumulatedOriginAngleDeg < exitAngleDeg &&
+                accumulatedTangentTurnDeg < tangentExitDeg -> {
                 KanaVoicingModifier.NONE
             }
             voicing == KanaVoicingModifier.HANDAKUTEN &&
-                accumulatedOriginAngleDeg > -FlickDakutenGesturePhysics.CIRCULAR_EXIT_ANGLE_DEG &&
-                accumulatedTangentTurnDeg > -FlickDakutenGesturePhysics.CIRCULAR_TANGENT_EXIT_DEG -> {
+                accumulatedOriginAngleDeg > -exitAngleDeg &&
+                accumulatedTangentTurnDeg > -tangentExitDeg -> {
                 KanaVoicingModifier.NONE
             }
             else -> voicing
@@ -322,7 +347,8 @@ class PostFlickDakutenTracker {
     private fun evaluatePerpendicularSlide(
         rotDxPx: Float,
         rotDyPx: Float,
-        safeDensity: Float
+        safeDensity: Float,
+        tuning: ExperimentalDakutenTuning
     ): KanaVoicingModifier {
         val dxStep = rotDxPx - lastX
         val dyStep = rotDyPx - lastY
@@ -361,17 +387,20 @@ class PostFlickDakutenTracker {
             FlickDirection.CENTER -> return KanaVoicingModifier.NONE
         }
 
+        val firstLegDp = tuning.slideRoundTripDistanceDp.coerceIn(8f, 32f)
+        val reverseLegDp = (firstLegDp - 1f).coerceAtLeast(7f)
+
         // Count strictly alternating perpendicular strokes:
         // stroke 1 = outbound leg (not yet triggered)
         // stroke 2 = 1st return leg -> 1 round-trip complete (DAKUTEN)
         // stroke 3 = 2nd outbound leg
         // stroke 4 = 2nd return leg -> 2 round-trips complete (HANDAKUTEN on は row)
         if (slideStrokeCount == 0) {
-            if (perpDp >= FlickDakutenGesturePhysics.SLIDE_FIRST_LEG_DP) {
+            if (perpDp >= firstLegDp) {
                 slideStrokeCount = 1
                 slideLastDir = 1
                 slideExtremeDp = perpDp
-            } else if (perpDp <= -FlickDakutenGesturePhysics.SLIDE_FIRST_LEG_DP) {
+            } else if (perpDp <= -firstLegDp) {
                 slideStrokeCount = 1
                 slideLastDir = -1
                 slideExtremeDp = perpDp
@@ -379,7 +408,7 @@ class PostFlickDakutenTracker {
         } else if (slideLastDir == 1) {
             if (perpDp > slideExtremeDp) {
                 slideExtremeDp = perpDp
-            } else if (slideExtremeDp - perpDp >= FlickDakutenGesturePhysics.SLIDE_REVERSE_LEG_DP) {
+            } else if (slideExtremeDp - perpDp >= reverseLegDp) {
                 slideStrokeCount++
                 slideLastDir = -1
                 slideExtremeDp = perpDp
@@ -387,7 +416,7 @@ class PostFlickDakutenTracker {
         } else if (slideLastDir == -1) {
             if (perpDp < slideExtremeDp) {
                 slideExtremeDp = perpDp
-            } else if (perpDp - slideExtremeDp >= FlickDakutenGesturePhysics.SLIDE_REVERSE_LEG_DP) {
+            } else if (perpDp - slideExtremeDp >= reverseLegDp) {
                 slideStrokeCount++
                 slideLastDir = 1
                 slideExtremeDp = perpDp
@@ -413,13 +442,16 @@ class PostFlickDakutenTracker {
         rotDxPx: Float,
         rotDyPx: Float,
         safeDensity: Float,
-        baseThresholdDp: Float
+        baseThresholdDp: Float,
+        tuning: ExperimentalDakutenTuning
     ): KanaVoicingModifier {
         val axisDp = axisReachDp(rotDxPx, rotDyPx, safeDensity)
-        val stage1Enter = (baseThresholdDp + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE1_EXTRA_DP).coerceIn(38f, 62f)
-        val stage1Exit = stage1Enter - FlickDakutenGesturePhysics.DEEP_FLICK_HYSTERESIS_DP
-        val stage2Enter = (stage1Enter + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE2_EXTRA_DP).coerceIn(64f, 92f)
-        val stage2Exit = stage2Enter - FlickDakutenGesturePhysics.DEEP_FLICK_HYSTERESIS_DP
+        val extraDp = tuning.deepFlickExtraDistanceDp.coerceIn(12f, 48f)
+        val hysteresisDp = (extraDp * 0.33f).coerceIn(5f, 12f)
+        val stage1Enter = (baseThresholdDp + extraDp).coerceIn(26f, 84f)
+        val stage1Exit = stage1Enter - hysteresisDp
+        val stage2Enter = (stage1Enter + extraDp + 2f).coerceIn(42f, 130f)
+        val stage2Exit = stage2Enter - hysteresisDp
 
         return when {
             axisDp >= stage2Enter -> KanaVoicingModifier.HANDAKUTEN
@@ -434,11 +466,13 @@ class PostFlickDakutenTracker {
         rotDxPx: Float,
         rotDyPx: Float,
         safeDensity: Float,
-        baseThresholdDp: Float
+        baseThresholdDp: Float,
+        tuning: ExperimentalDakutenTuning
     ): KanaVoicingModifier {
         val axisDp = axisReachDp(rotDxPx, rotDyPx, safeDensity)
-        val returnThresholdDp = (baseThresholdDp * 0.48f).coerceIn(8f, 13f)
-        val reenterOutwardDp = (baseThresholdDp * 0.82f).coerceIn(16f, 24f)
+        val minPullbackDp = tuning.returnFlickPullbackDp.coerceIn(6f, 28f)
+        val returnThresholdDp = (baseThresholdDp * 0.55f - (minPullbackDp - 12f) * 0.25f).coerceIn(6f, 18f)
+        val reenterOutwardDp = (baseThresholdDp * 0.82f).coerceIn(15f, 26f)
 
         if (returnInOutwardLeg) {
             if (returnPeakDp < baseThresholdDp) {
@@ -447,9 +481,7 @@ class PostFlickDakutenTracker {
             if (axisDp > returnPeakDp) {
                 returnPeakDp = axisDp
             }
-            if (axisDp <= returnThresholdDp &&
-                (returnPeakDp - axisDp) >= FlickDakutenGesturePhysics.RETURN_FLICK_MIN_PULLBACK_DP
-            ) {
+            if (axisDp <= returnThresholdDp && (returnPeakDp - axisDp) >= minPullbackDp) {
                 returnCount++
                 returnInOutwardLeg = false
                 returnPeakDp = axisDp
