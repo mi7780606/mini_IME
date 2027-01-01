@@ -484,7 +484,7 @@ fun GboardWuGesturesScreen(
             item {
                 SwitchSettingRow(
                     title = "Backspace 左スワイプで単語削除",
-                    subtitle = "Backspace キーから左にスライドしてまとめて削除します",
+                    subtitle = "Backspace から左スライドで削除範囲をリアルタイム選択し、指を離すと削除します（右へ戻すと縮小・キャンセル）",
                     checked = settings.backspaceSwipeDeleteWord,
                     onCheckedChange = { v -> onUpdate { it.copy(backspaceSwipeDeleteWord = v) } }
                 )

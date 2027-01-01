@@ -137,6 +137,8 @@ class MiniImeService : InputMethodService() {
     private var lastAiTypoCorrectedReading: String? = null
     private var lastAiEvaluatedPreedit: String = ""
     private val unifiedAmbiguousSlots = mutableListOf<UnifiedKanaDisambiguator.AmbiguousSlot>()
+    private var backspacePreviewTargetKind: Int = 0 // 0=editor, 1=composing, 2=webSearch, 3=emojiSearch
+    private var backspacePreviewNonEditorArmed: Boolean = false
 
     private data class PendingTouchCalSample(
         val groupIndex: Int,
@@ -4140,24 +4142,121 @@ class MiniImeService : InputMethodService() {
             }
         }
 
-        override fun onBackspaceSwipeDeleteStep(firstStep: Boolean) {
-            if (currentPreedit.isNotEmpty()) {
-                resetEngineComposing()
-                return
+        override fun onBackspaceSwipePreviewStart(): String? {
+            backspacePreviewNonEditorArmed = false
+            return when {
+                currentPreedit.isNotEmpty() -> {
+                    backspacePreviewTargetKind = 1
+                    "未確定「${InputConnectionController.formatSwipeDeleteSnippet(currentPreedit)}」を消去"
+                }
+                webSearchOpen -> {
+                    backspacePreviewTargetKind = 2
+                    if (webSearchQuery.isNotEmpty()) "検索語を消去" else null
+                }
+                isEmojiSearchActive() -> {
+                    backspacePreviewTargetKind = 3
+                    if (emojiSearchQuery.isNotEmpty()) "検索語を消去" else null
+                }
+                else -> {
+                    backspacePreviewTargetKind = 0
+                    icController.beginBackspaceSwipePreview(currentInputConnection)
+                    null
+                }
             }
-            if (webSearchOpen) {
-                webSearchQuery = ""
-                renderWebSearchBar()
-                return
+        }
+
+        override fun onBackspaceSwipePreviewStep(deltaSteps: Int): Pair<Boolean, String?> {
+            if (backspacePreviewTargetKind != 0) {
+                val hasContent = when (backspacePreviewTargetKind) {
+                    1 -> currentPreedit.isNotEmpty()
+                    2 -> webSearchQuery.isNotEmpty()
+                    3 -> emojiSearchQuery.isNotEmpty()
+                    else -> false
+                }
+                if (!hasContent) return false to null
+                val nextArmed = if (deltaSteps > 0) true else false
+                val changed = nextArmed != backspacePreviewNonEditorArmed
+                backspacePreviewNonEditorArmed = nextArmed
+                val banner = if (nextArmed) {
+                    val text = when (backspacePreviewTargetKind) {
+                        1 -> currentPreedit
+                        2 -> webSearchQuery
+                        else -> emojiSearchQuery
+                    }
+                    "「${InputConnectionController.formatSwipeDeleteSnippet(text)}」を消去（右でキャンセル）"
+                } else {
+                    "削除キャンセル"
+                }
+                return changed to banner
             }
-            if (isEmojiSearchActive()) {
-                emojiSearchQuery = ""
-                renderActivePanel()
-                return
+            val res = icController.stepBackspaceSwipePreview(currentInputConnection, deltaSteps)
+            val banner = if (res.selectedChars > 0) {
+                "「${res.previewSnippet}」(${res.selectedChars}文字) 削除・右で戻す"
+            } else {
+                "削除キャンセル"
             }
-            lastCommittedContext = ""
-            if (firstStep) icController.clearSwipeDeleteBuffer()
-            icController.deleteWordBackwardForSwipe(currentInputConnection, appendToRestoreBuffer = !firstStep)
+            return res.changed to banner
+        }
+
+        override fun onBackspaceSwipePreviewClear(): Pair<Boolean, String?> {
+            if (backspacePreviewTargetKind != 0) {
+                val changed = backspacePreviewNonEditorArmed
+                backspacePreviewNonEditorArmed = false
+                return changed to "削除キャンセル"
+            }
+            val res = icController.clearBackspaceSwipePreviewSelection(currentInputConnection)
+            return res.changed to "削除キャンセル"
+        }
+
+        override fun onBackspaceSwipePreviewCommit(): Boolean {
+            val kind = backspacePreviewTargetKind
+            val armed = backspacePreviewNonEditorArmed
+            backspacePreviewTargetKind = 0
+            backspacePreviewNonEditorArmed = false
+            return when (kind) {
+                1 -> {
+                    if (armed && currentPreedit.isNotEmpty()) {
+                        resetEngineComposing()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                2 -> {
+                    if (armed && webSearchQuery.isNotEmpty()) {
+                        webSearchQuery = ""
+                        renderWebSearchBar()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                3 -> {
+                    if (armed && emojiSearchQuery.isNotEmpty()) {
+                        emojiSearchQuery = ""
+                        renderActivePanel()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> {
+                    val deleted = icController.commitBackspaceSwipePreview(currentInputConnection)
+                    if (deleted) {
+                        lastCommittedContext = ""
+                    }
+                    deleted
+                }
+            }
+        }
+
+        override fun onBackspaceSwipePreviewCancel() {
+            val kind = backspacePreviewTargetKind
+            backspacePreviewTargetKind = 0
+            backspacePreviewNonEditorArmed = false
+            if (kind == 0) {
+                icController.cancelBackspaceSwipePreview(currentInputConnection)
+            }
         }
 
         override fun onBackspaceSwipeRestore() {

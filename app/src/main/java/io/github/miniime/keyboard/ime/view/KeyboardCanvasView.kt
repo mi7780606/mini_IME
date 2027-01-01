@@ -80,7 +80,11 @@ class KeyboardCanvasView(context: Context) : View(context) {
         )
         fun onModifierKanaKey()
         fun onBackspaceTap(shiftHeld: Boolean)
-        fun onBackspaceSwipeDeleteStep(firstStep: Boolean)
+        fun onBackspaceSwipePreviewStart(): String? = null
+        fun onBackspaceSwipePreviewStep(deltaSteps: Int): Pair<Boolean, String?> = false to null
+        fun onBackspaceSwipePreviewClear(): Pair<Boolean, String?> = false to null
+        fun onBackspaceSwipePreviewCommit(): Boolean = false
+        fun onBackspaceSwipePreviewCancel() {}
         fun onBackspaceSwipeRestore()
         fun onEnterKey()
         fun onSpaceKey(wasUpFlick: Boolean = false)
@@ -175,9 +179,11 @@ class KeyboardCanvasView(context: Context) : View(context) {
         var trackpadAccumX: Float = 0f,
         var trackpadAccumY: Float = 0f,
         var isBackspaceSwipeActive: Boolean = false,
+        var isBackspacePreviewDelete: Boolean = false,
         var backspaceSwipeAccumX: Float = 0f,
         var backspaceSwipeMinDx: Float = 0f,
         var backspaceSwipeRestoredInGesture: Boolean = false,
+        var backspaceSwipeBanner: String? = null,
         var longPressTriggered: Boolean = false,
         var repeatFired: Boolean = false,
         var voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE,
@@ -316,7 +322,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
     private val flickBarRectF = RectF()
     private val popupFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val popupAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val popupTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val popupTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
@@ -372,11 +378,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
         if (activePointers.isEmpty()) return
         if (modeChanged) {
             val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+            val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
             cancelTimers()
             activePointers.clear()
             activePointerByKey.clear()
             if (hadTrackpad) {
                 listener?.onTrackpadSessionStateChanged(false)
+            }
+            if (hadBsPreview) {
+                listener?.onBackspaceSwipePreviewCancel()
             }
             return
         }
@@ -543,11 +553,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
         // Index active pointers once per frame (zero per-key iterator allocations!)
         activePointerByKey.clear()
         var anyTrackpadActive = false
+        var activeBackspaceBanner: String? = null
         var latestPtr: ActivePointer? = null
         if (activePointers.isNotEmpty()) {
             for (ptr in activePointers.values) {
                 activePointerByKey[ptr.key] = ptr
                 if (ptr.isTrackpadActive) anyTrackpadActive = true
+                if (ptr.isBackspacePreviewDelete && !ptr.backspaceSwipeBanner.isNullOrEmpty()) {
+                    activeBackspaceBanner = ptr.backspaceSwipeBanner
+                }
                 latestPtr = ptr
             }
         }
@@ -696,6 +710,20 @@ class KeyboardCanvasView(context: Context) : View(context) {
             popupFillPaint.color = Color.argb(195, 0, 0, 0)
             canvas.drawRoundRect(left, top, left + pillW, top + pillH, dp(16f), dp(16f), popupFillPaint)
             canvas.drawText(trackLabel, width / 2f, top + pillH / 2f + dp(4.5f), popupTextPaint)
+        } else if (activeBackspaceBanner != null) {
+            popupTextPaint.color = Color.WHITE
+            popupTextPaint.textSize = dp(12.5f)
+            val maxW = (width - dp(24f)).coerceAtLeast(dp(140f))
+            val labelText = TextUtils.ellipsize(activeBackspaceBanner, popupTextPaint, maxW - dp(28f), TextUtils.TruncateAt.MIDDLE).toString()
+            val measuredW = popupTextPaint.measureText(labelText)
+            val pillW = (measuredW + dp(28f)).coerceIn(dp(136f), maxW)
+            val pillH = dp(32f)
+            val left = (width - pillW) / 2f
+            val top = dp(10f)
+            val isCancelled = activeBackspaceBanner.contains("キャンセル")
+            popupFillPaint.color = if (isCancelled) Color.argb(195, 70, 74, 82) else Color.argb(215, 28, 32, 40)
+            canvas.drawRoundRect(left, top, left + pillW, top + pillH, dp(16f), dp(16f), popupFillPaint)
+            canvas.drawText(labelText, width / 2f, top + pillH / 2f + dp(4.5f), popupTextPaint)
         }
 
         // Restore panel rounded clip BEFORE drawing popups so top-row key popups project cleanly
@@ -1126,10 +1154,14 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
             MotionEvent.ACTION_CANCEL -> {
                 val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+                val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
                 cancelTimers()
                 activePointers.clear()
                 if (hadTrackpad) {
                     listener?.onTrackpadSessionStateChanged(false)
+                }
+                if (hadBsPreview) {
+                    listener?.onBackspaceSwipePreviewCancel()
                 }
                 invalidate()
                 return true
@@ -1463,32 +1495,60 @@ class KeyboardCanvasView(context: Context) : View(context) {
             }
 
             is KeyAction.BackspaceKey -> {
-                val trigger = dp(24f)
+                val trigger = dp(20f)
+                val cancelReturnZone = -dp(12f)
                 if (totalDx < ptr.backspaceSwipeMinDx) {
                     ptr.backspaceSwipeMinDx = totalDx
                 }
-                if (settings.backspaceSwipeDeleteWord && totalDx < -trigger && !ptr.backspaceSwipeRestoredInGesture) {
-                    if (!ptr.isBackspaceSwipeActive) {
+                if (settings.backspaceSwipeDeleteWord && !ptr.backspaceSwipeRestoredInGesture) {
+                    if (!ptr.isBackspaceSwipeActive && totalDx < -trigger) {
                         ptr.isBackspaceSwipeActive = true
+                        ptr.isBackspacePreviewDelete = true
                         if (longPressPointerId == ptr.pointerId) cancelTimers()
                         ptr.backspaceSwipeAccumX = 0f
-                        listener?.onBackspaceSwipeDeleteStep(firstStep = true)
-                        listener?.onHapticFeedback(true)
-                    } else if (deltaX < 0f) {
-                        ptr.backspaceSwipeAccumX += deltaX
-                        val stepPx = dp(28f)
-                        while (ptr.backspaceSwipeAccumX <= -stepPx) {
-                            listener?.onBackspaceSwipeDeleteStep(firstStep = false)
-                            listener?.onHapticFeedback(false)
-                            ptr.backspaceSwipeAccumX += stepPx
+                        ptr.backspaceSwipeBanner = listener?.onBackspaceSwipePreviewStart()
+                        val (changed, banner) = listener?.onBackspaceSwipePreviewStep(1) ?: (false to null)
+                        ptr.backspaceSwipeBanner = banner ?: ptr.backspaceSwipeBanner
+                        if (changed) {
+                            listener?.onHapticFeedback(true)
+                        }
+                        invalidate()
+                    } else if (ptr.isBackspacePreviewDelete) {
+                        if (totalDx >= cancelReturnZone) {
+                            // Returning finger onto Backspace key immediately snaps selection back to 0 (cancel)
+                            ptr.backspaceSwipeAccumX = 0f
+                            val (changed, banner) = listener?.onBackspaceSwipePreviewClear() ?: (false to null)
+                            ptr.backspaceSwipeBanner = banner
+                            if (changed) {
+                                listener?.onHapticFeedback(false)
+                            }
+                            invalidate()
+                        } else {
+                            ptr.backspaceSwipeAccumX += deltaX
+                            val stepPx = dp(24f)
+                            var stepDelta = 0
+                            while (ptr.backspaceSwipeAccumX <= -stepPx) {
+                                stepDelta++
+                                ptr.backspaceSwipeAccumX += stepPx
+                            }
+                            while (ptr.backspaceSwipeAccumX >= stepPx) {
+                                stepDelta--
+                                ptr.backspaceSwipeAccumX -= stepPx
+                            }
+                            if (stepDelta != 0) {
+                                val (changed, banner) = listener?.onBackspaceSwipePreviewStep(stepDelta) ?: (false to null)
+                                ptr.backspaceSwipeBanner = banner
+                                if (changed) {
+                                    listener?.onHapticFeedback(false)
+                                }
+                                invalidate()
+                            }
                         }
                     }
                 }
-                // Restore triggers either on a direct right swipe (>= 16dp) OR by reversing rightward (>= 24dp)
-                // after swiping left to delete — works comfortably even on the screen's right edge!
-                val reversedRight = ptr.isBackspaceSwipeActive && (totalDx - ptr.backspaceSwipeMinDx) >= dp(24f)
+                // Direct right swipe on Backspace restores the previously committed swipe-deleted text
                 val directRight = !ptr.isBackspaceSwipeActive && totalDx >= dp(16f)
-                if (settings.backspaceRightSwipeRestore && (reversedRight || directRight) && !ptr.backspaceSwipeRestoredInGesture) {
+                if (settings.backspaceRightSwipeRestore && directRight && !ptr.backspaceSwipeRestoredInGesture) {
                     ptr.isBackspaceSwipeActive = true
                     ptr.backspaceSwipeRestoredInGesture = true
                     if (longPressPointerId == ptr.pointerId) cancelTimers()
@@ -1541,6 +1601,16 @@ class KeyboardCanvasView(context: Context) : View(context) {
         }
         if (ptr.isTrackpadActive) {
             listener?.onTrackpadSessionStateChanged(false)
+        }
+        if (ptr.isBackspacePreviewDelete) {
+            if (canceled) {
+                listener?.onBackspaceSwipePreviewCancel()
+            } else {
+                val deleted = listener?.onBackspaceSwipePreviewCommit() ?: false
+                if (deleted) {
+                    listener?.onHapticFeedback(false)
+                }
+            }
         }
         if (!canceled && !ptr.isTrackpadActive && !ptr.isBackspaceSwipeActive && !ptr.longPressTriggered && !ptr.repeatFired) {
             dispatchKeyAction(ptr, ptr.key.action, ptr.flickDirection)
@@ -1843,11 +1913,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+        val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
         cancelTimers()
         activePointers.clear()
         activePointerByKey.clear()
         if (hadTrackpad) {
             listener?.onTrackpadSessionStateChanged(false)
+        }
+        if (hadBsPreview) {
+            listener?.onBackspaceSwipePreviewCancel()
         }
         bgDecodeGeneration.incrementAndGet()
         cachedBgImagePath = null

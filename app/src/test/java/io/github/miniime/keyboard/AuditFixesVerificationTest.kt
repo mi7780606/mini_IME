@@ -2996,4 +2996,45 @@ class AuditFixesVerificationTest {
         UnifiedKanaDisambiguator.onCharDeleted(slots, 0)
         assertTrue(slots.isEmpty())
     }
+
+    @Test
+    fun backspaceSwipeDeletePreviewExpandsShrinksAndCancelsCleanly() {
+        // 1) English words: step left selects word by word, step right shrinks back to exact boundaries & cancels
+        val enText = "hello world mini ime"
+        val enStops = mutableListOf(enText.length)
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("ime", enText.substring(enStops.last(), enText.length))
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("mini ime", enText.substring(enStops.last(), enText.length))
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("world mini ime", enText.substring(enStops.last(), enText.length))
+        // Overshot! Slide right 1 step -> shrinks cleanly back to "mini ime"
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, -1))
+        assertEquals("mini ime", enText.substring(enStops.last(), enText.length))
+        // Slide right 2 more steps -> cancels completely back to 0 chars selected!
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, -2))
+        assertEquals(1, enStops.size)
+        assertEquals(enText.length, enStops.last())
+        assertFalse(InputConnectionController.stepPreviewStops(enText, enStops, -1))
+
+        // 2) Japanese text with punctuation & emojis: respects punctuation and never splits surrogate pairs
+        val jaText = "今日は、いい天気😀🎉"
+        val jaStops = mutableListOf(jaText.length)
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, 1))
+        val selected1 = jaText.substring(jaStops.last(), jaText.length)
+        assertTrue(selected1.contains("😀🎉"))
+        assertFalse(Character.isLowSurrogate(selected1.first()))
+        // Step further left across punctuation
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, 2))
+        assertEquals(0, jaStops.last())
+        // Shrink all the way back -> cancelled cleanly
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, -jaStops.size))
+        assertEquals(jaText.length, jaStops.last())
+
+        // 3) Single newline is treated as its own chunk so previous paragraph isn't swallowed unexpectedly
+        val multiLine = "一行目\n"
+        val mlStops = mutableListOf(multiLine.length)
+        assertTrue(InputConnectionController.stepPreviewStops(multiLine, mlStops, 1))
+        assertEquals("\n", multiLine.substring(mlStops.last(), multiLine.length))
+    }
 }
