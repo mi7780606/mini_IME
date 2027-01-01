@@ -136,6 +136,9 @@ class MiniImeService : InputMethodService() {
     private var lastAiCandidateForPreedit: String? = null
     private var lastAiTypoCorrectedReading: String? = null
     private var lastAiEvaluatedPreedit: String = ""
+    private val unifiedAmbiguousSlots = mutableListOf<UnifiedKanaDisambiguator.AmbiguousSlot>()
+    private var backspacePreviewTargetKind: Int = 0 // 0=editor, 1=composing, 2=webSearch, 3=emojiSearch
+    private var backspacePreviewNonEditorArmed: Boolean = false
 
     private data class PendingTouchCalSample(
         val groupIndex: Int,
@@ -396,22 +399,26 @@ class MiniImeService : InputMethodService() {
                     // (Hiragana -> Katakana -> Romaji lower -> Romaji upper -> Half-width Katakana)
                     performConvertCycle(forceScriptCycle = true)
                 }
-                override fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int) {
+                override fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int, extendSelection: Boolean) {
                     if (currentPreedit.isNotEmpty()) return
                     lastCommittedContext = ""
                     val moved = icController.moveCursor(
                         ic = currentInputConnection,
                         dx = dxSteps,
                         dy = dySteps,
+                        extendSelection = extendSelection || icController.selectionModeActive,
                         editorInfo = currentInputEditorInfo
                     )
                     if (moved) {
                         triggerHaptic(false)
                     }
                 }
-                override fun onAiRowTrackpadStateChanged(active: Boolean) {
+                override fun onAiRowTrackpadStateChanged(active: Boolean, selectionMode: Boolean) {
                     if (active) {
                         icController.beginCursorSession(currentInputConnection)
+                        if (selectionMode) {
+                            triggerHaptic(false)
+                        }
                     } else {
                         icController.endCursorSession()
                     }
@@ -2357,6 +2364,17 @@ class MiniImeService : InputMethodService() {
             spatialTypoCorrectionEnabled = settings.spatialTypoCorrectionEnabled,
             hasLearnedPreference = hasLearnedPref
         )
+        val activeAmbiguousSlots = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+            UnifiedKanaDisambiguator.pruneInvalidSlots(unifiedAmbiguousSlots, targetPreedit)
+            unifiedAmbiguousSlots.toList()
+        } else {
+            emptyList()
+        }
+        val aiCandidateReadings = if (activeAmbiguousSlots.isNotEmpty()) {
+            UnifiedKanaDisambiguator.generateCandidateReadings(targetPreedit, activeAmbiguousSlots, maxReadings = 4)
+        } else {
+            listOf(aiInputReading)
+        }
         val generation = app.zenzaiAiEngine.cancelInFlight()
         val promptFormat = settings.aiPromptFormat
         val maxCtxChars = settings.aiContextMaxChars
@@ -2402,13 +2420,50 @@ class MiniImeService : InputMethodService() {
                         secondaryComposingText = targetPreedit
                     )
                 }
-                val aiOutput = app.zenzaiAiEngine.convert(
-                    preedit = aiInputReading,
-                    leftContext = leftContext,
-                    format = promptFormat,
-                    maxContextChars = maxCtxChars,
-                    generation = generation
-                )
+                val aiWinningReading: String
+                val aiOutput: String?
+                val aiRunnerUpOutput: String?
+                if (aiCandidateReadings.size > 1) {
+                    val userDict = app.engineManager.userDictionarySnapshot()
+                    val variants = ArrayList<UnifiedKanaDisambiguator.EvaluatedAiVariant>(aiCandidateReadings.size)
+                    for (candReading in aiCandidateReadings) {
+                        val out = app.zenzaiAiEngine.convert(
+                            preedit = candReading,
+                            leftContext = leftContext,
+                            format = promptFormat,
+                            maxContextChars = maxCtxChars,
+                            generation = generation
+                        )
+                        if (out == null) {
+                            if (currentPreedit != targetPreedit) break
+                            continue
+                        }
+                        val knownDict = JapaneseEnglishCandidateHelper.hasExactKnownReading(candReading) ||
+                            UserDictionaryCandidateHelper.hasExactReading(candReading, userDict)
+                        val learnedPref = !isEffectivelyPrivate() &&
+                            resolvePreferredLiveLearned(candReading) != null
+                        variants += UnifiedKanaDisambiguator.EvaluatedAiVariant(
+                            reading = candReading,
+                            output = out,
+                            isKnownDictionary = knownDict,
+                            hasLearnedPreference = learnedPref
+                        )
+                    }
+                    val picked = UnifiedKanaDisambiguator.selectBestAiConversion(targetPreedit, variants)
+                    aiWinningReading = picked?.bestReading ?: aiInputReading
+                    aiOutput = picked?.bestOutput
+                    aiRunnerUpOutput = picked?.runnerUpOutput
+                } else {
+                    aiWinningReading = aiInputReading
+                    aiOutput = app.zenzaiAiEngine.convert(
+                        preedit = aiInputReading,
+                        leftContext = leftContext,
+                        format = promptFormat,
+                        maxContextChars = maxCtxChars,
+                        generation = generation
+                    )
+                    aiRunnerUpOutput = null
+                }
                 if (isActive && currentPreedit == targetPreedit && aiJobPreedit == targetPreedit) {
                     lastAiEvaluatedPreedit = targetPreedit
                 }
@@ -2421,8 +2476,13 @@ class MiniImeService : InputMethodService() {
                     resultDeferred.complete(null)
                     return@launch
                 }
-                lastAiTypoCorrectedReading = if (aiInputReading != targetPreedit) aiInputReading else null
-                mergeAiCandidate(aiOutput, targetPreedit, allowMidCursor = allowMidCursor)
+                lastAiTypoCorrectedReading = if (aiWinningReading != targetPreedit) aiWinningReading else null
+                mergeAiCandidate(
+                    aiValue = aiOutput,
+                    reading = targetPreedit,
+                    allowMidCursor = allowMidCursor,
+                    runnerUpValue = aiRunnerUpOutput
+                )
                 resultDeferred.complete(aiOutput)
             } finally {
                 if (!resultDeferred.isCompleted) {
@@ -2433,7 +2493,12 @@ class MiniImeService : InputMethodService() {
         return resultDeferred
     }
 
-    private fun mergeAiCandidate(aiValue: String, reading: String, allowMidCursor: Boolean = false) {
+    private fun mergeAiCandidate(
+        aiValue: String,
+        reading: String,
+        allowMidCursor: Boolean = false,
+        runnerUpValue: String? = null
+    ) {
         if (aiValue.isBlank()) return
         // Respect user suppression: never surface or live-convert a candidate the user explicitly forgot
         if (!isEffectivelyPrivate() && app.engineManager.learningEngine.isSuppressed(reading, aiValue)) {
@@ -2441,7 +2506,7 @@ class MiniImeService : InputMethodService() {
         }
         // Preserve native Mozc candidate ID when AI matches an existing native candidate so Undo & Mozc history work
         val existingNative = currentCandidates.firstOrNull { !it.isSynthetic && it.value == aiValue }
-        val filtered = currentCandidates.filterNot { it.value == aiValue }
+        val filtered = currentCandidates.filterNot { it.value == aiValue || (!runnerUpValue.isNullOrBlank() && it.value == runnerUpValue) }
         val aiItem = existingNative?.copy(annotation = "AI") ?: CandidateItem(
             id = -30000,
             value = aiValue,
@@ -2450,9 +2515,23 @@ class MiniImeService : InputMethodService() {
             isSynthetic = true
         )
         val insertIdx = if (settings.aiCandidateInsertTop) 0 else minOf(1, filtered.size)
-        val updated = ArrayList<CandidateItem>(filtered.size + 1)
+        val updated = ArrayList<CandidateItem>(filtered.size + 2)
         updated.addAll(filtered.subList(0, insertIdx))
         updated.add(aiItem)
+        if (!runnerUpValue.isNullOrBlank() &&
+            runnerUpValue != aiValue &&
+            (isEffectivelyPrivate() || !app.engineManager.learningEngine.isSuppressed(reading, runnerUpValue))
+        ) {
+            updated.add(
+                CandidateItem(
+                    id = -30002,
+                    value = runnerUpValue,
+                    reading = reading,
+                    annotation = "AI候補",
+                    isSynthetic = true
+                )
+            )
+        }
         updated.addAll(filtered.subList(insertIdx, filtered.size))
         val reranked = if (!isEffectivelyPrivate()) {
             app.engineManager.learningEngine.rerankJapaneseCandidates(
@@ -3614,6 +3693,7 @@ class MiniImeService : InputMethodService() {
         lastAiCandidateForPreedit = null
         lastAiTypoCorrectedReading = null
         lastAiEvaluatedPreedit = ""
+        unifiedAmbiguousSlots.clear()
         pendingForgetCandidate = null
         rawRomajiBuffer = ""
         currentCandidates = emptyList()
@@ -3821,8 +3901,27 @@ class MiniImeService : InputMethodService() {
             flushPendingEnterCommitBeforeNextInput()
             commitFocusedCandidateIfCycling()
             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
-            val ch = group.charFor(direction)
-            if (ch.isEmpty()) return
+            val rawChar = group.charFor(direction)
+            if (rawChar.isEmpty()) return
+            val filter = settings.experimentalKanaModifierFilter()
+            val ambiguousPair = if (meta.unifiedAmbiguous) {
+                FlickAndRomajiTables.unifiedAmbiguousPair(rawChar, filter)
+            } else {
+                null
+            }
+            val ch = when {
+                ambiguousPair != null -> ambiguousPair.first.toString()
+                meta.voicingModifier != io.github.miniime.keyboard.engine.KanaVoicingModifier.NONE ->
+                    FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier, filter)
+                else -> rawChar
+            }
+            val appliedVoicing = ch != rawChar
+            val insertPos = lastPreeditCursor.coerceIn(0, currentPreedit.length)
+            if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                UnifiedKanaDisambiguator.onCharInserted(unifiedAmbiguousSlots, insertPos, ambiguousPair)
+            } else if (unifiedAmbiguousSlots.isNotEmpty()) {
+                unifiedAmbiguousSlots.clear()
+            }
             if (!isEffectivelyPrivate() && (settings.autoHitboxCalibrationEnabled || settings.autoFlickAngleCalibrationEnabled)) {
                 pendingTouchCalSamples.addLast(
                     PendingTouchCalSample(
@@ -3847,10 +3946,10 @@ class MiniImeService : InputMethodService() {
             }
             val result = app.engineManager.japanese().inputText(
                 text = ch,
-                isToggleTap = isTap && !settings.jaFlickOnly,
-                keyCodeHint = group.mozcKeyCodeFor(direction)?.code,
+                isToggleTap = !appliedVoicing && isTap && !settings.jaFlickOnly,
+                keyCodeHint = if (appliedVoicing) null else group.mozcKeyCodeFor(direction)?.code,
                 precedingText = lastCommittedContext,
-                probableKeys = if (settings.spatialTypoCorrectionEnabled) meta.probableKeys else emptyList()
+                probableKeys = if (!appliedVoicing && settings.spatialTypoCorrectionEnabled) meta.probableKeys else emptyList()
             )
             applyEngineResult(result)
         }
@@ -3924,6 +4023,8 @@ class MiniImeService : InputMethodService() {
             if (convertCyclePos >= 0) {
                 clearConvertCycleState()
             }
+            val modifiedIdx = (lastPreeditCursor - 1).coerceAtLeast(0)
+            unifiedAmbiguousSlots.removeAll { it.index == modifiedIdx }
             val res = app.engineManager.japanese().toggleKanaModifier()
             applyEngineResult(res)
         }
@@ -3982,10 +4083,19 @@ class MiniImeService : InputMethodService() {
                     pendingTouchCalSamples.removeLast()
                 }
                 val prevPreedit = currentPreedit
+                val deletedIndex = (lastPreeditCursor - 1).coerceAtLeast(0)
                 val res = if (inputMode == KeyboardInputMode.EN_QWERTY) {
                     app.engineManager.englishEngine.backspace()
                 } else {
                     app.engineManager.japanese().backspace()
+                }
+                if (unifiedAmbiguousSlots.isNotEmpty()) {
+                    if (res.preedit.isEmpty()) {
+                        unifiedAmbiguousSlots.clear()
+                    } else if (res.preedit.length < prevPreedit.length) {
+                        UnifiedKanaDisambiguator.onCharDeleted(unifiedAmbiguousSlots, deletedIndex)
+                        UnifiedKanaDisambiguator.pruneInvalidSlots(unifiedAmbiguousSlots, res.preedit)
+                    }
                 }
                 if (inputMode == KeyboardInputMode.JA_QWERTY) {
                     rawRomajiBuffer = when {
@@ -4032,24 +4142,121 @@ class MiniImeService : InputMethodService() {
             }
         }
 
-        override fun onBackspaceSwipeDeleteStep(firstStep: Boolean) {
-            if (currentPreedit.isNotEmpty()) {
-                resetEngineComposing()
-                return
+        override fun onBackspaceSwipePreviewStart(): String? {
+            backspacePreviewNonEditorArmed = false
+            return when {
+                currentPreedit.isNotEmpty() -> {
+                    backspacePreviewTargetKind = 1
+                    "未確定「${InputConnectionController.formatSwipeDeleteSnippet(currentPreedit)}」を消去"
+                }
+                webSearchOpen -> {
+                    backspacePreviewTargetKind = 2
+                    if (webSearchQuery.isNotEmpty()) "検索語を消去" else null
+                }
+                isEmojiSearchActive() -> {
+                    backspacePreviewTargetKind = 3
+                    if (emojiSearchQuery.isNotEmpty()) "検索語を消去" else null
+                }
+                else -> {
+                    backspacePreviewTargetKind = 0
+                    icController.beginBackspaceSwipePreview(currentInputConnection)
+                    null
+                }
             }
-            if (webSearchOpen) {
-                webSearchQuery = ""
-                renderWebSearchBar()
-                return
+        }
+
+        override fun onBackspaceSwipePreviewStep(deltaSteps: Int): Pair<Boolean, String?> {
+            if (backspacePreviewTargetKind != 0) {
+                val hasContent = when (backspacePreviewTargetKind) {
+                    1 -> currentPreedit.isNotEmpty()
+                    2 -> webSearchQuery.isNotEmpty()
+                    3 -> emojiSearchQuery.isNotEmpty()
+                    else -> false
+                }
+                if (!hasContent) return false to null
+                val nextArmed = if (deltaSteps > 0) true else false
+                val changed = nextArmed != backspacePreviewNonEditorArmed
+                backspacePreviewNonEditorArmed = nextArmed
+                val banner = if (nextArmed) {
+                    val text = when (backspacePreviewTargetKind) {
+                        1 -> currentPreedit
+                        2 -> webSearchQuery
+                        else -> emojiSearchQuery
+                    }
+                    "「${InputConnectionController.formatSwipeDeleteSnippet(text)}」を消去（右でキャンセル）"
+                } else {
+                    "削除キャンセル"
+                }
+                return changed to banner
             }
-            if (isEmojiSearchActive()) {
-                emojiSearchQuery = ""
-                renderActivePanel()
-                return
+            val res = icController.stepBackspaceSwipePreview(currentInputConnection, deltaSteps)
+            val banner = if (res.selectedChars > 0) {
+                "「${res.previewSnippet}」(${res.selectedChars}文字) 削除・右で戻す"
+            } else {
+                "削除キャンセル"
             }
-            lastCommittedContext = ""
-            if (firstStep) icController.clearSwipeDeleteBuffer()
-            icController.deleteWordBackwardForSwipe(currentInputConnection, appendToRestoreBuffer = !firstStep)
+            return res.changed to banner
+        }
+
+        override fun onBackspaceSwipePreviewClear(): Pair<Boolean, String?> {
+            if (backspacePreviewTargetKind != 0) {
+                val changed = backspacePreviewNonEditorArmed
+                backspacePreviewNonEditorArmed = false
+                return changed to "削除キャンセル"
+            }
+            val res = icController.clearBackspaceSwipePreviewSelection(currentInputConnection)
+            return res.changed to "削除キャンセル"
+        }
+
+        override fun onBackspaceSwipePreviewCommit(): Boolean {
+            val kind = backspacePreviewTargetKind
+            val armed = backspacePreviewNonEditorArmed
+            backspacePreviewTargetKind = 0
+            backspacePreviewNonEditorArmed = false
+            return when (kind) {
+                1 -> {
+                    if (armed && currentPreedit.isNotEmpty()) {
+                        resetEngineComposing()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                2 -> {
+                    if (armed && webSearchQuery.isNotEmpty()) {
+                        webSearchQuery = ""
+                        renderWebSearchBar()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                3 -> {
+                    if (armed && emojiSearchQuery.isNotEmpty()) {
+                        emojiSearchQuery = ""
+                        renderActivePanel()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> {
+                    val deleted = icController.commitBackspaceSwipePreview(currentInputConnection)
+                    if (deleted) {
+                        lastCommittedContext = ""
+                    }
+                    deleted
+                }
+            }
+        }
+
+        override fun onBackspaceSwipePreviewCancel() {
+            val kind = backspacePreviewTargetKind
+            backspacePreviewTargetKind = 0
+            backspacePreviewNonEditorArmed = false
+            if (kind == 0) {
+                icController.cancelBackspaceSwipePreview(currentInputConnection)
+            }
         }
 
         override fun onBackspaceSwipeRestore() {

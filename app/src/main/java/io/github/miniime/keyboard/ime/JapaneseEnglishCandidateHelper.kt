@@ -213,6 +213,18 @@ object JapaneseEnglishCandidateHelper {
 
     fun entryCount(): Int = activeIndex.exactMap.size
 
+    /**
+     * Fast O(1) check whether [reading] matches a known proper noun or katakana loanword reading
+     * in the offline index (used by unified-modifier AI disambiguation).
+     */
+    fun hasExactKnownReading(reading: String): Boolean {
+        if (reading.length < 2) return false
+        val idx = activeIndex
+        if (reading in idx.exactMap) return true
+        val norm = normalizeLoanReading(reading)
+        return norm.isNotEmpty() && norm in idx.normalizedMap
+    }
+
     private fun buildIndex(entries: List<ReadingEntry>): DictionaryIndex {
         val exact = LinkedHashMap<String, MutableList<String>>(entries.size)
         val exactRank = HashMap<String, Int>(entries.size)

@@ -3,7 +3,10 @@ package io.github.miniime.keyboard.data
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import io.github.miniime.keyboard.R
+import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaModifierFilter
 import io.github.miniime.keyboard.engine.KeyboardInputMode
+import io.github.miniime.keyboard.ime.ExperimentalDakutenTuning
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -29,6 +32,22 @@ enum class JapaneseKeyboardLayout(val label: String) {
 enum class ConvertKeyBehavior(val label: String) {
     CANDIDATE_CYCLE("通常変換（候補を順に選択）"),
     SCRIPT_CYCLE("文字種切替（ひらがな→カタカナ…）")
+}
+
+@Serializable
+enum class LongPressDakutenMode(val label: String) {
+    OFF("オフ"),
+    AUTO_CYCLE("長押しで自動切替"),
+    HOLD_SLIDE("ホールド→スライド切替")
+}
+
+@Serializable
+enum class PostFlickDakutenMode(val label: String) {
+    OFF("オフ"),
+    CIRCULAR_TURN("指を回す（右回り・左回り）"),
+    PERPENDICULAR_SLIDE("往復スライド（上下↔左右）"),
+    DEEP_FLICK("2段階フリック（深く伸ばす）"),
+    RETURN_FLICK("フリック戻し（中央へ戻る）")
 }
 
 @Serializable
@@ -186,12 +205,31 @@ data class ImeSettings(
     val spacebarTrackpadHorizontal: Boolean = false,
     val spacebarTrackpadVertical: Boolean = false,
     val trackpadSensitivityDp: Float = 14f,
+    val aiRowTrackpadSensitivityDp: Float = 14f,
     val backspaceSwipeDeleteWord: Boolean = false,
     val backspaceRightSwipeRestore: Boolean = false,
     val shiftBackspaceForwardDelete: Boolean = false,
     val longPressEditShortcuts: Boolean = false,
     val toolbarEditKeysEnabled: Boolean = false,
     val candidateBarSwipeDownDismiss: Boolean = false,
+
+    // --- Experimental 12-Key Dakuten / Handakuten / Small-Kana Gestures (default OFF) ---
+    val experimentalLongPressDakutenEnabled: Boolean = false,
+    val experimentalLongPressDakutenMode: LongPressDakutenMode = LongPressDakutenMode.OFF,
+    val experimentalLongPressDisableOnFlick: Boolean = false,
+    val experimentalPostFlickDakutenMode: PostFlickDakutenMode = PostFlickDakutenMode.OFF,
+    val experimentalUnifiedModifierAiJudgeEnabled: Boolean = false,
+    val experimentalGestureSmallVowelRowEnabled: Boolean = true,
+    val experimentalGestureVuDakutenEnabled: Boolean = true,
+    val experimentalGestureSmallTsuEnabled: Boolean = true,
+    val experimentalGestureSmallYaRowEnabled: Boolean = true,
+    val experimentalGestureSmallWaEnabled: Boolean = true,
+    val experimentalLongPressDelayMs: Int = 300,
+    val experimentalHoldSlideDistanceDp: Float = 16f,
+    val experimentalCircularTurnAngleDeg: Float = 46f,
+    val experimentalSlideRoundTripDistanceDp: Float = 14f,
+    val experimentalDeepFlickExtraDistanceDp: Float = 24f,
+    val experimentalReturnFlickPullbackDp: Float = 12f,
 
     // --- Toolbar & Utilities (all toggleable) ---
     val toolbarItems: List<ToolbarActionId> = defaultToolbarItems(),
@@ -230,6 +268,33 @@ data class ImeSettings(
     val backgroundImagePath: String? = null,
     val backgroundImageDimAlpha: Float = 0.35f
 ) {
+    fun effectiveLongPressDakutenMode(): LongPressDakutenMode = when {
+        experimentalLongPressDakutenMode != LongPressDakutenMode.OFF -> experimentalLongPressDakutenMode
+        experimentalLongPressDakutenEnabled -> LongPressDakutenMode.AUTO_CYCLE
+        else -> LongPressDakutenMode.OFF
+    }
+
+    fun isLongPressModifierAllowedForDirection(direction: FlickDirection): Boolean =
+        effectiveLongPressDakutenMode() != LongPressDakutenMode.OFF &&
+            (!experimentalLongPressDisableOnFlick || direction == FlickDirection.CENTER)
+
+    fun experimentalDakutenTuning(): ExperimentalDakutenTuning = ExperimentalDakutenTuning(
+        longPressDelayMs = experimentalLongPressDelayMs,
+        holdSlideDistanceDp = experimentalHoldSlideDistanceDp,
+        circularTurnAngleDeg = experimentalCircularTurnAngleDeg,
+        slideRoundTripDistanceDp = experimentalSlideRoundTripDistanceDp,
+        deepFlickExtraDistanceDp = experimentalDeepFlickExtraDistanceDp,
+        returnFlickPullbackDp = experimentalReturnFlickPullbackDp
+    )
+
+    fun experimentalKanaModifierFilter(): KanaModifierFilter = KanaModifierFilter(
+        allowSmallVowelRow = experimentalGestureSmallVowelRowEnabled,
+        allowVuDakuten = experimentalGestureVuDakutenEnabled,
+        allowSmallTsu = experimentalGestureSmallTsuEnabled,
+        allowSmallYaRow = experimentalGestureSmallYaRowEnabled,
+        allowSmallWa = experimentalGestureSmallWaEnabled
+    )
+
     /**
      * Ensures newly added ToolbarActionId entries are always appended to saved order lists,
      * while excluding retired actions (such as ONE_HANDED) kept only for backup deserialization.

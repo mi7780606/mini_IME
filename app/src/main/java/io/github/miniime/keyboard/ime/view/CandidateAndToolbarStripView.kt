@@ -47,8 +47,8 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         fun onToggleExpandCandidates()
         fun onDismissZeroQueryCandidates()
         fun onConvertCycleClick()
-        fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int)
-        fun onAiRowTrackpadStateChanged(active: Boolean) {}
+        fun onAiRowCursorSlide(dxSteps: Int, dySteps: Int, extendSelection: Boolean = false)
+        fun onAiRowTrackpadStateChanged(active: Boolean, selectionMode: Boolean = false) {}
         fun onSwipeDownDismiss()
     }
 
@@ -126,11 +126,17 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
 
     private var aiTrackpadDownX = 0f
     private var aiTrackpadDownY = 0f
+    private var aiTrackpadDownTimeMs = 0L
     private var aiTrackpadLastX = 0f
     private var aiTrackpadLastY = 0f
     private var aiTrackpadAccumX = 0f
     private var aiTrackpadAccumY = 0f
     private var aiTrackpadActive = false
+    private var aiTrackpadSelectionMode = false
+    private var aiTrackpadSessionStarted = false
+    private var aiTrackpadLastTapUpTimeMs = 0L
+    private var aiTrackpadLastTapUpX = 0f
+    private var aiTrackpadLastTapUpY = 0f
     private var lastLandscapeHeights: Boolean? = null
 
     private val aiPendingDimRunnable = Runnable {
@@ -145,6 +151,38 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
         // Only dim stale AI text when inference genuinely takes a noticeable wait (>= 600ms),
         // eliminating per-keystroke 100% -> 42% -> 100% flicker during normal typing.
         private const val AI_PENDING_DIM_DELAY_MS = 600L
+
+        const val AI_TRACKPAD_DOUBLE_TAP_TIMEOUT_MS = 340L
+        const val AI_TRACKPAD_SINGLE_TAP_MAX_DURATION_MS = 280L
+        const val AI_TRACKPAD_DOUBLE_TAP_SLOP_DP = 40f
+
+        fun isAiTrackpadDoubleTap(
+            prevTapUpTimeMs: Long,
+            prevTapUpX: Float,
+            prevTapUpY: Float,
+            downTimeMs: Long,
+            downX: Float,
+            downY: Float,
+            density: Float
+        ): Boolean {
+            if (prevTapUpTimeMs <= 0L) return false
+            val dt = downTimeMs - prevTapUpTimeMs
+            if (dt !in 0L..AI_TRACKPAD_DOUBLE_TAP_TIMEOUT_MS) return false
+            val safeDensity = density.coerceAtLeast(1f)
+            val distDp = kotlin.math.hypot(
+                ((downX - prevTapUpX) / safeDensity).toDouble(),
+                ((downY - prevTapUpY) / safeDensity).toDouble()
+            ).toFloat()
+            return distDp <= AI_TRACKPAD_DOUBLE_TAP_SLOP_DP
+        }
+
+        fun computeAiTrackpadStepPx(sensitivityDp: Float, density: Float): Pair<Float, Float> {
+            val safeDensity = density.coerceAtLeast(1f)
+            val baseDp = sensitivityDp.coerceIn(6f, 36f)
+            val stepX = baseDp * safeDensity
+            val stepY = (baseDp * 1.45f).coerceIn(10f, 48f) * safeDensity
+            return stepX to stepY
+        }
 
         /**
          * Determines whether the dedicated upper (2nd) AI/reading bar should draw a focus highlight.
@@ -324,7 +362,7 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (aiTrackpadActive) return false
+        if (aiTrackpadActive || aiTrackpadSelectionMode) return false
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             touchDownX = ev.x
             touchDownY = ev.y
@@ -355,9 +393,12 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelAiPendingDimTimer()
-        if (aiTrackpadActive) {
-            aiTrackpadActive = false
-            listener?.onAiRowTrackpadStateChanged(false)
+        aiTrackpadLastTapUpTimeMs = 0L
+        aiTrackpadSelectionMode = false
+        aiTrackpadActive = false
+        if (aiTrackpadSessionStarted) {
+            aiTrackpadSessionStarted = false
+            listener?.onAiRowTrackpadStateChanged(false, false)
         }
     }
 
@@ -511,9 +552,14 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             updateAiIdleTrackpadVisual(t)
             return
         }
-        if (aiTrackpadActive) {
+        if (aiTrackpadActive || aiTrackpadSelectionMode || aiTrackpadSessionStarted) {
             aiTrackpadActive = false
-            listener?.onAiRowTrackpadStateChanged(false)
+            aiTrackpadSelectionMode = false
+            aiTrackpadLastTapUpTimeMs = 0L
+            if (aiTrackpadSessionStarted) {
+                aiTrackpadSessionStarted = false
+                listener?.onAiRowTrackpadStateChanged(false, false)
+            }
         }
         aiIdleTrackpadView.visibility = GONE
         aiCandidateScroll.visibility = VISIBLE
@@ -631,14 +677,23 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
     }
 
     private fun updateAiIdleTrackpadVisual(t: ResolvedTheme) {
-        if (aiTrackpadActive) {
-            aiIdleTrackpadView.text = "◀  カーソル移動  ▶"
-            aiIdleTrackpadView.setTextColor(t.keyHintText)
-            aiTrackpadActiveDrawable.setColor(ThemeResolver.applyAlpha(t.accentKeyBg, 0.16f))
-            aiIdleTrackpadView.background = aiTrackpadActiveDrawable
-        } else {
-            aiIdleTrackpadView.text = ""
-            aiIdleTrackpadView.background = null
+        when {
+            aiTrackpadSelectionMode -> {
+                aiIdleTrackpadView.text = "◀  範囲選択  ▶"
+                aiIdleTrackpadView.setTextColor(t.accentKeyBg)
+                aiTrackpadActiveDrawable.setColor(ThemeResolver.applyAlpha(t.accentKeyBg, 0.28f))
+                aiIdleTrackpadView.background = aiTrackpadActiveDrawable
+            }
+            aiTrackpadActive -> {
+                aiIdleTrackpadView.text = "◀  カーソル移動  ▶"
+                aiIdleTrackpadView.setTextColor(t.keyHintText)
+                aiTrackpadActiveDrawable.setColor(ThemeResolver.applyAlpha(t.accentKeyBg, 0.16f))
+                aiIdleTrackpadView.background = aiTrackpadActiveDrawable
+            }
+            else -> {
+                aiIdleTrackpadView.text = ""
+                aiIdleTrackpadView.background = null
+            }
         }
     }
 
@@ -648,11 +703,31 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
             MotionEvent.ACTION_DOWN -> {
                 aiTrackpadDownX = ev.x
                 aiTrackpadDownY = ev.y
+                aiTrackpadDownTimeMs = ev.eventTime
                 aiTrackpadLastX = ev.x
                 aiTrackpadLastY = ev.y
                 aiTrackpadAccumX = 0f
                 aiTrackpadAccumY = 0f
                 aiTrackpadActive = false
+                aiTrackpadSessionStarted = false
+                val isDoubleTap = isAiTrackpadDoubleTap(
+                    prevTapUpTimeMs = aiTrackpadLastTapUpTimeMs,
+                    prevTapUpX = aiTrackpadLastTapUpX,
+                    prevTapUpY = aiTrackpadLastTapUpY,
+                    downTimeMs = ev.eventTime,
+                    downX = ev.x,
+                    downY = ev.y,
+                    density = resources.displayMetrics.density
+                )
+                if (isDoubleTap) {
+                    aiTrackpadSelectionMode = true
+                    aiTrackpadLastTapUpTimeMs = 0L
+                    aiTrackpadSessionStarted = true
+                    listener?.onAiRowTrackpadStateChanged(active = true, selectionMode = true)
+                    theme?.let { updateAiIdleTrackpadVisual(it) }
+                } else {
+                    aiTrackpadSelectionMode = false
+                }
                 // Immediately prevent ancestors from intercepting downward/edge cursor slides
                 v.parent?.requestDisallowInterceptTouchEvent(true)
                 return true
@@ -666,16 +741,23 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
                 aiTrackpadLastY = ev.y
 
                 if (!aiTrackpadActive) {
-                    if (abs(totalDx) >= dp(9f) || abs(totalDy) >= dp(10f)) {
+                    val activateX = dp(if (aiTrackpadSelectionMode) 6f else 9f)
+                    val activateY = dp(if (aiTrackpadSelectionMode) 7f else 10f)
+                    if (abs(totalDx) >= activateX || abs(totalDy) >= activateY) {
                         aiTrackpadActive = true
                         v.parent?.requestDisallowInterceptTouchEvent(true)
-                        listener?.onAiRowTrackpadStateChanged(true)
+                        if (!aiTrackpadSessionStarted) {
+                            aiTrackpadSessionStarted = true
+                            listener?.onAiRowTrackpadStateChanged(active = true, selectionMode = aiTrackpadSelectionMode)
+                        }
                         theme?.let { updateAiIdleTrackpadVisual(it) }
                     }
                 }
                 if (aiTrackpadActive) {
-                    val stepX = dp(settings.trackpadSensitivityDp.coerceAtLeast(8f)).toFloat()
-                    val stepY = dp((settings.trackpadSensitivityDp * 1.45f).coerceIn(14f, 32f)).toFloat()
+                    val (stepX, stepY) = computeAiTrackpadStepPx(
+                        sensitivityDp = settings.aiRowTrackpadSensitivityDp,
+                        density = resources.displayMetrics.density
+                    )
                     var moveX = 0
                     var moveY = 0
 
@@ -708,19 +790,38 @@ class CandidateAndToolbarStripView(context: Context) : LinearLayout(context) {
                     }
 
                     if (moveX != 0 || moveY != 0) {
-                        listener?.onAiRowCursorSlide(moveX, moveY)
+                        listener?.onAiRowCursorSlide(moveX, moveY, extendSelection = aiTrackpadSelectionMode)
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val wasActive = aiTrackpadActive
+                val wasSelection = aiTrackpadSelectionMode
                 v.parent?.requestDisallowInterceptTouchEvent(false)
-                if (aiTrackpadActive) {
-                    aiTrackpadActive = false
-                    listener?.onAiRowTrackpadStateChanged(false)
-                    theme?.let { updateAiIdleTrackpadVisual(it) }
+                if (ev.actionMasked == MotionEvent.ACTION_UP && !wasActive && !wasSelection) {
+                    val tapDuration = ev.eventTime - aiTrackpadDownTimeMs
+                    val moveDist = kotlin.math.hypot(
+                        (ev.x - aiTrackpadDownX).toDouble(),
+                        (ev.y - aiTrackpadDownY).toDouble()
+                    ).toFloat()
+                    if (tapDuration in 0L..AI_TRACKPAD_SINGLE_TAP_MAX_DURATION_MS && moveDist <= dp(12f)) {
+                        aiTrackpadLastTapUpTimeMs = ev.eventTime
+                        aiTrackpadLastTapUpX = ev.x
+                        aiTrackpadLastTapUpY = ev.y
+                    } else {
+                        aiTrackpadLastTapUpTimeMs = 0L
+                    }
+                } else {
+                    aiTrackpadLastTapUpTimeMs = 0L
                 }
+                aiTrackpadActive = false
+                aiTrackpadSelectionMode = false
+                if (aiTrackpadSessionStarted) {
+                    aiTrackpadSessionStarted = false
+                    listener?.onAiRowTrackpadStateChanged(active = false, selectionMode = false)
+                }
+                theme?.let { updateAiIdleTrackpadVisual(it) }
                 if (ev.actionMasked == MotionEvent.ACTION_UP && !wasActive) {
                     v.performClick()
                 }

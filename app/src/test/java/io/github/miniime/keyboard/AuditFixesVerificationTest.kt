@@ -4,7 +4,9 @@ import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.KeyTouchCalibration
 import io.github.miniime.keyboard.data.LearnedConversionEntity
+import io.github.miniime.keyboard.data.LongPressDakutenMode
 import io.github.miniime.keyboard.data.MiniImeBackupPayload
+import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.RecommendedAiModelCatalog
 import io.github.miniime.keyboard.data.SettingsRepository
 import io.github.miniime.keyboard.data.ToolbarActionId
@@ -15,7 +17,9 @@ import io.github.miniime.keyboard.data.ZenzaiPromptFormat
 import io.github.miniime.keyboard.engine.CandidateItem
 import io.github.miniime.keyboard.engine.EnglishPredictionEngine
 import io.github.miniime.keyboard.engine.FallbackJapaneseEngine
+import io.github.miniime.keyboard.engine.FlickAndRomajiTables
 import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaVoicingModifier
 import io.github.miniime.keyboard.engine.KeyboardInputMode
 import io.github.miniime.keyboard.engine.LearningEngine
 import io.github.miniime.keyboard.engine.UserDictWord
@@ -23,6 +27,8 @@ import io.github.miniime.keyboard.engine.ZenzaiPromptFormatter
 import io.github.miniime.keyboard.engine.ZenzaiStatus
 import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
 import io.github.miniime.keyboard.ime.ConversionCycler
+import io.github.miniime.keyboard.ime.ExperimentalDakutenTuning
+import io.github.miniime.keyboard.ime.FlickDakutenGesturePhysics
 import io.github.miniime.keyboard.ime.InputConnectionController
 import io.github.miniime.keyboard.ime.JapaneseEnglishCandidateHelper
 import io.github.miniime.keyboard.ime.JapaneseNumberCandidateHelper
@@ -31,10 +37,12 @@ import io.github.miniime.keyboard.ime.KeyboardLayouts
 import io.github.miniime.keyboard.ime.LiveConversionHelper
 import io.github.miniime.keyboard.ime.LiveMirrorSegmentHelper
 import io.github.miniime.keyboard.ime.MiniImeService
+import io.github.miniime.keyboard.ime.PostFlickDakutenTracker
 import io.github.miniime.keyboard.ime.ShiftState
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
+import io.github.miniime.keyboard.ime.UnifiedKanaDisambiguator
 import io.github.miniime.keyboard.ime.view.CandidateAndToolbarStripView
 import io.github.miniime.keyboard.ime.view.ToolbarDropMode
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
@@ -2508,5 +2516,593 @@ class AuditFixesVerificationTest {
         assertEquals(2, decoded.userDictionary.size)
         assertFalse(decoded.userDictionary[0].applyToLiveConversion)
         assertTrue(decoded.userDictionary[1].applyToLiveConversion)
+    }
+
+    @Test
+    fun experimentalFlickDakutenTablesAndDefaultSettings() {
+        // Experimental dakuten features MUST default to OFF
+        val defaults = ImeSettings()
+        assertFalse(defaults.experimentalLongPressDakutenEnabled)
+        assertEquals(PostFlickDakutenMode.OFF, defaults.experimentalPostFlickDakutenMode)
+
+        // Dakuten / handakuten / small-kana mappings across all rows
+        assertEquals("が", FlickAndRomajiTables.applyVoicing("か", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぎ", FlickAndRomajiTables.applyVoicing("き", KanaVoicingModifier.HANDAKUTEN)) // single-stage falls back to Stage 1
+        assertEquals("ば", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぱ", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぴ", FlickAndRomajiTables.applyVoicing("ひ", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぷ", FlickAndRomajiTables.applyVoicing("ふ", KanaVoicingModifier.HANDAKUTEN))
+
+        // Overlapping dakuten + small-kana chars MUST follow: Stage 1 = dakuten -> Stage 2 = small-kana!
+        assertEquals("ゔ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぅ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("う"))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("つ"))
+        assertTrue(FlickAndRomajiTables.hasSecondaryKanaModifier("ほ"))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("か"))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("あ"))
+
+        // Small-kana-only chars activate directly at Stage 1 (and remain small-kana at Stage 2)
+        assertEquals("ぁ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぃ", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぃ", FlickAndRomajiTables.applyVoicing("い", KanaVoicingModifier.HANDAKUTEN))
+        assertEquals("ぇ", FlickAndRomajiTables.applyVoicing("え", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ぉ", FlickAndRomajiTables.applyVoicing("お", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゃ", FlickAndRomajiTables.applyVoicing("や", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゅ", FlickAndRomajiTables.applyVoicing("ゆ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ょ", FlickAndRomajiTables.applyVoicing("よ", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ゎ", FlickAndRomajiTables.applyVoicing("わ", KanaVoicingModifier.DAKUTEN))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("あ"))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("ゆ"))
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("わ"))
+
+        // Non-modifiable characters stay unchanged
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("な"))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("「"))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("ん"))
+        assertEquals("な", FlickAndRomajiTables.applyVoicing("な", KanaVoicingModifier.DAKUTEN))
+        assertEquals("ん", FlickAndRomajiTables.applyVoicing("ん", KanaVoicingModifier.HANDAKUTEN))
+
+        // Granular filter for low-frequency characters (あ行 / ゔ / ゎ / ゃゅょ / っ)
+        val noLowFreq = ImeSettings(
+            experimentalGestureSmallVowelRowEnabled = false,
+            experimentalGestureVuDakutenEnabled = false,
+            experimentalGestureSmallWaEnabled = false
+        ).experimentalKanaModifierFilter()
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("あ", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("い", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("う", noLowFreq))
+        assertFalse(FlickAndRomajiTables.hasPrimaryKanaModifier("わ", noLowFreq))
+        assertEquals("あ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("う", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("わ", FlickAndRomajiTables.applyVoicing("わ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        // High-frequency modifiers (か行 / は行 / ゃゅょ / っ) remain active!
+        assertEquals("が", FlickAndRomajiTables.applyVoicing("か", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("ぱ", FlickAndRomajiTables.applyVoicing("は", KanaVoicingModifier.HANDAKUTEN, noLowFreq))
+        assertEquals("ゅ", FlickAndRomajiTables.applyVoicing("ゆ", KanaVoicingModifier.DAKUTEN, noLowFreq))
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN, noLowFreq))
+
+        // Disabling ゔ alone promotes う -> ぅ directly to Stage 1
+        val vuOffOnly = ImeSettings(
+            experimentalGestureVuDakutenEnabled = false,
+            experimentalGestureSmallVowelRowEnabled = true
+        ).experimentalKanaModifierFilter()
+        assertTrue(FlickAndRomajiTables.hasPrimaryKanaModifier("う", vuOffOnly))
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("う", vuOffOnly))
+        assertEquals("ぅ", FlickAndRomajiTables.applyVoicing("う", KanaVoicingModifier.DAKUTEN, vuOffOnly))
+
+        // Disabling っ alone keeps つ -> づ as single-stage dakuten
+        val smallTsuOff = ImeSettings(experimentalGestureSmallTsuEnabled = false).experimentalKanaModifierFilter()
+        assertFalse(FlickAndRomajiTables.hasSecondaryKanaModifier("つ", smallTsuOff))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.HANDAKUTEN, smallTsuOff))
+    }
+
+    @Test
+    fun experimentalPostFlickCircularTurnDetectsClockwiseAndCounterClockwise() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // 1) Flick UP (ふ), then orbit CLOCKWISE (右回り) -> DAKUTEN (ぶ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-28f))
+        assertTrue(tracker.isLocked)
+        val cwSteps = listOf(
+            px(10f) to px(-26f),
+            px(20f) to px(-20f),
+            px(26f) to px(-10f)
+        )
+        var lastRes = PostFlickDakutenTracker.UpdateResult()
+        for ((x, y) in cwSteps) {
+            lastRes = tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertFalse(lastRes.unlockedToCenter)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // 2) Flick LEFT (ひ), then orbit COUNTER-CLOCKWISE (左回り) -> HANDAKUTEN (ぴ)
+        tracker.lock(FlickDirection.LEFT, px(-28f), px(0f))
+        val ccwSteps = listOf(
+            px(-26f) to px(10f),
+            px(-20f) to px(20f),
+            px(-10f) to px(26f)
+        )
+        for ((x, y) in ccwSteps) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(FlickDirection.LEFT, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 3) Compact clockwise loop at the tip of an UP flick -> DAKUTEN
+        tracker.lock(FlickDirection.UP, px(0f), px(-30f))
+        val tipLoop = listOf(
+            px(9f) to px(-35f),
+            px(15f) to px(-28f),
+            px(12f) to px(-19f),
+            px(3f) to px(-18f)
+        )
+        for ((x, y) in tipLoop) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // 4) Straight UP flick with tiny jitter and straight-back recoil -> stays NONE (no false trigger)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        val straightRecoil = listOf(
+            px(1f) to px(-34f),
+            px(-1f) to px(-40f),
+            px(0f) to px(-28f),
+            px(0f) to px(-16f)
+        )
+        for ((x, y) in straightRecoil) {
+            tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // 5) Returning all the way back to touch-down center unlocks back to CENTER
+        val backToCenter = tracker.update(PostFlickDakutenMode.CIRCULAR_TURN, px(2f), px(-3f), density, 23f)
+        assertTrue(backToCenter.unlockedToCenter)
+        assertFalse(tracker.isLocked)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalPostFlickPerpendicularSlideRequiresRoundTripForDakutenAndTwoForHandakuten() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // 1) UP flick (ふ): single outbound RIGHT slide alone stays NONE;
+        //    completing 1 round-trip -> DAKUTEN (ぶ); completing 2 round-trips -> HANDAKUTEN (ぷ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(2f), px(-34f), density, 23f) // straight outward advances apex
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        // Outbound leg 1 only (single direction) -> MUST stay NONE!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(22f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        // Return leg 1 (1 round-trip complete) -> DAKUTEN!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(2f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        // Outbound leg 2 -> stays DAKUTEN
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(20f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        // Return leg 2 (2 round-trips complete) -> HANDAKUTEN!
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(3f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 2) DOWN flick (ほ) with side-to-side Pattern B (0 -> -18 -> +18 -> -18 -> +18)
+        tracker.lock(FlickDirection.DOWN, px(0f), px(26f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-18f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(18f), px(28f), density, 23f) // 1 round-trip
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-18f), px(28f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(18f), px(28f), density, 23f) // 2 round-trips
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 3) LEFT flick (ひ) -> UP/DOWN vertical round-trips
+        tracker.lock(FlickDirection.LEFT, px(-26f), px(0f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-18f), density, 23f) // up only
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-1f), density, 23f) // 1 round-trip
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-18f), density, 23f)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(-32f), px(-1f), density, 23f) // 2 round-trips
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // 4) RIGHT flick (へ) -> DOWN/UP vertical round-trip
+        tracker.lock(FlickDirection.RIGHT, px(26f), px(0f))
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(18f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(30f), px(2f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // 5) Naturally angled (~22°) straight flick UP-RIGHT stays NONE because apex tracks the straight ray!
+        tracker.lock(FlickDirection.UP, px(8f), px(-22f))
+        val angledStraight = listOf(
+            px(11f) to px(-30f),
+            px(15f) to px(-40f),
+            px(19f) to px(-50f),
+            px(23f) to px(-60f)
+        )
+        for ((x, y) in angledStraight) {
+            tracker.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, x, y, density, 23f)
+        }
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+    }
+
+    @Test
+    fun aiRowTrackpadSensitivityAndDoubleTapSelectionHelper() {
+        val defaults = ImeSettings()
+        assertEquals(14f, defaults.aiRowTrackpadSensitivityDp, 0.001f)
+        val sanitizedLow = SettingsRepository.sanitize(defaults.copy(aiRowTrackpadSensitivityDp = 2f))
+        val sanitizedHigh = SettingsRepository.sanitize(defaults.copy(aiRowTrackpadSensitivityDp = 80f))
+        assertEquals(6f, sanitizedLow.aiRowTrackpadSensitivityDp, 0.001f)
+        assertEquals(36f, sanitizedHigh.aiRowTrackpadSensitivityDp, 0.001f)
+
+        val density = 3f
+        val (fastX, fastY) = CandidateAndToolbarStripView.computeAiTrackpadStepPx(8f, density)
+        val (slowX, slowY) = CandidateAndToolbarStripView.computeAiTrackpadStepPx(24f, density)
+        assertTrue(fastX < slowX)
+        assertTrue(fastY < slowY)
+
+        // Double-tap within 340ms and 40dp activates selection mode
+        assertTrue(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1200L,
+                downX = 150f,
+                downY = 36f,
+                density = density
+            )
+        )
+        // Too slow (> 340ms) -> normal cursor move, not double-tap selection
+        assertFalse(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1450L,
+                downX = 125f,
+                downY = 30f,
+                density = density
+            )
+        )
+        // Too far apart (> 40dp = 120px) -> normal cursor move
+        assertFalse(
+            CandidateAndToolbarStripView.isAiTrackpadDoubleTap(
+                prevTapUpTimeMs = 1000L,
+                prevTapUpX = 120f,
+                prevTapUpY = 30f,
+                downTimeMs = 1150L,
+                downX = 300f,
+                downY = 30f,
+                density = density
+            )
+        )
+    }
+
+    @Test
+    fun experimentalDeepFlickDetectsStage1Stage2WithHysteresisAndCancel() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // Flick UP (ふ): normal 28dp -> NONE; deep 50dp -> DAKUTEN (ぶ); deeper 76dp -> HANDAKUTEN (ぷ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-25f))
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-34f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-50f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+
+        // Hysteresis holds DAKUTEN at 42dp (> 39dp exit), clears cleanly below 39dp
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-42f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-32f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Push all the way to 76dp -> HANDAKUTEN (ぷ / っ / ぅ)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-76f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // Returning all the way to center unlocks cleanly
+        val unlock = tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(1f), px(-2f), density, 23f)
+        assertTrue(unlock.unlockedToCenter)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Also verify LEFT flick axis (ひ -> び -> ぴ)
+        tracker.lock(FlickDirection.LEFT, px(-25f), px(0f))
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(-50f), px(2f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.DEEP_FLICK, px(-78f), px(2f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalReturnFlickDetectsSingleAndDoublePistonReturns() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val tracker = PostFlickDakutenTracker()
+
+        // Flick UP (つ): stay out -> NONE; snap back to center -> DAKUTEN (づ); push out & snap back -> HANDAKUTEN (っ)
+        tracker.lock(FlickDirection.UP, px(0f), px(-26f))
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(-32f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+
+        // Return 1 to center (MUST NOT unlock to CENTER — returning IS the trigger!)
+        val ret1 = tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(1f), px(-4f), density, 23f)
+        assertFalse(ret1.unlockedToCenter)
+        assertTrue(tracker.isLocked)
+        assertEquals(FlickDirection.UP, tracker.lockedDirection)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // Push out 2nd time -> stays DAKUTEN while out
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(-24f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+
+        // Return 2 (even slightly overshooting center to +3dp) -> HANDAKUTEN!
+        val ret2 = tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(0f), px(3f), density, 23f)
+        assertFalse(ret2.unlockedToCenter)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+
+        // Verify RIGHT flick axis (へ -> べ -> ぺ)
+        tracker.lock(FlickDirection.RIGHT, px(26f), px(0f))
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(30f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.NONE, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(5f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.DAKUTEN, tracker.voicing)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(25f), px(0f), density, 23f)
+        tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(2f), px(0f), density, 23f)
+        assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalHoldSlideDirectionalModifierSelectsDakutenHandakutenAndSmallKana() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val filter = ImeSettings().experimentalKanaModifierFilter()
+
+        // は row: Right = ば (DAKUTEN), Up = ぱ (HANDAKUTEN), Left = NONE (no small は), Center/Down = NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(20f), px(0f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.HANDAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(0f), px(-20f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(0f), px(20f), KanaVoicingModifier.DAKUTEN, "は", filter, density)
+        )
+
+        // つ: Right = づ (DAKUTEN), Left = っ (SMALL_KANA), Up = NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(20f), px(0f), KanaVoicingModifier.NONE, "つ", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.SMALL_KANA,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "つ", filter, density)
+        )
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.SMALL_KANA, filter))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN, filter))
+
+        // あ: Left = ぁ (SMALL_KANA), Right = NONE; returning to center clears back to NONE
+        assertEquals(
+            KanaVoicingModifier.SMALL_KANA,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "あ", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-3f), px(0f), KanaVoicingModifier.SMALL_KANA, "あ", filter, density)
+        )
+        assertEquals("ぁ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.SMALL_KANA, filter))
+
+        // Legacy boolean backward compatibility: experimentalLongPressDakutenEnabled=true maps to AUTO_CYCLE
+        assertEquals(LongPressDakutenMode.OFF, ImeSettings().effectiveLongPressDakutenMode())
+        assertEquals(LongPressDakutenMode.AUTO_CYCLE, ImeSettings(experimentalLongPressDakutenEnabled = true).effectiveLongPressDakutenMode())
+        assertEquals(LongPressDakutenMode.HOLD_SLIDE, ImeSettings(experimentalLongPressDakutenMode = LongPressDakutenMode.HOLD_SLIDE).effectiveLongPressDakutenMode())
+
+        // Disable-on-flick option restricts long-press strictly to CENTER taps
+        val lpAll = ImeSettings(
+            experimentalLongPressDakutenMode = LongPressDakutenMode.AUTO_CYCLE,
+            experimentalLongPressDisableOnFlick = false
+        )
+        assertTrue(lpAll.isLongPressModifierAllowedForDirection(FlickDirection.CENTER))
+        assertTrue(lpAll.isLongPressModifierAllowedForDirection(FlickDirection.UP))
+
+        val lpTapOnly = lpAll.copy(experimentalLongPressDisableOnFlick = true)
+        assertTrue(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.CENTER))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.LEFT))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.UP))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.RIGHT))
+        assertFalse(lpTapOnly.isLongPressModifierAllowedForDirection(FlickDirection.DOWN))
+    }
+
+    @Test
+    fun experimentalUnifiedModifierAiDisambiguatorGeneratesAndRanksCorrectWords() {
+        assertFalse(ImeSettings().experimentalUnifiedModifierAiJudgeEnabled)
+
+        // Ambiguous pairs & preview labels
+        assertEquals('ば' to 'ぱ', FlickAndRomajiTables.unifiedAmbiguousPair("は"))
+        assertEquals('っ' to 'づ', FlickAndRomajiTables.unifiedAmbiguousPair("つ"))
+        assertEquals('ぅ' to 'ゔ', FlickAndRomajiTables.unifiedAmbiguousPair("う"))
+        assertEquals(null, FlickAndRomajiTables.unifiedAmbiguousPair("か"))
+        assertEquals("ば/ぱ", FlickAndRomajiTables.unifiedPreviewLabel("は"))
+        assertEquals("っ/づ", FlickAndRomajiTables.unifiedPreviewLabel("つ"))
+        assertEquals("が", FlickAndRomajiTables.unifiedPreviewLabel("か"))
+
+        // Slot tracking across insert & backspace
+        val slots = mutableListOf<UnifiedKanaDisambiguator.AmbiguousSlot>()
+        UnifiedKanaDisambiguator.onCharInserted(slots, 0, 'ば' to 'ぱ') // ば
+        UnifiedKanaDisambiguator.onCharInserted(slots, 1, null)        // ばそ
+        UnifiedKanaDisambiguator.onCharInserted(slots, 2, null)        // ばそこ
+        UnifiedKanaDisambiguator.onCharInserted(slots, 3, null)        // ばそこん
+        val readings = UnifiedKanaDisambiguator.generateCandidateReadings("ばそこん", slots)
+        assertTrue("ばそこん" in readings)
+        assertTrue("ぱそこん" in readings)
+        assertEquals(2, readings.size)
+
+        // AI disambiguation: パソコン (known dict + katakana) beats raw ばそこん echo
+        val pcRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "ばそこん",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("ばそこん", "ばそこん", isKnownDictionary = false),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("ぱそこん", "パソコン", isKnownDictionary = true)
+            )
+        )
+        assertNotNull(pcRes)
+        assertEquals("ぱそこん", pcRes!!.bestReading)
+        assertEquals("パソコン", pcRes.bestOutput)
+
+        // AI disambiguation: つづく -> 続く (Kanji + dzu stem) beats つっく -> つっく
+        val tsuzukuSlots = mutableListOf(UnifiedKanaDisambiguator.AmbiguousSlot(1, 'っ', 'づ'))
+        val tsuzukuReadings = UnifiedKanaDisambiguator.generateCandidateReadings("つっく", tsuzukuSlots)
+        assertEquals("つづく", tsuzukuReadings.first()) // phonotactic scoring ranks つづく ahead of つっく
+        val tsuzukuRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "つっく",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("つっく", "つっく"),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("つづく", "続く")
+            )
+        )
+        assertEquals("つづく", tsuzukuRes!!.bestReading)
+        assertEquals("続く", tsuzukuRes.bestOutput)
+
+        // Genuinely dual-valid pair (気付く vs キック) preserves runner-up for 1-tap selection
+        val dualRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "きっく",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("きづく", "気付く"),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("きっく", "キック")
+            )
+        )
+        assertNotNull(dualRes)
+        assertEquals("気付く", dualRes!!.bestOutput)
+        assertEquals("キック", dualRes.runnerUpOutput)
+
+        // Deletion updates indices cleanly
+        UnifiedKanaDisambiguator.onCharDeleted(slots, 0)
+        assertTrue(slots.isEmpty())
+    }
+
+    @Test
+    fun backspaceSwipeDeletePreviewExpandsShrinksAndCancelsCleanly() {
+        // 1) English words: step left selects word by word, step right shrinks back to exact boundaries & cancels
+        val enText = "hello world mini ime"
+        val enStops = mutableListOf(enText.length)
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("ime", enText.substring(enStops.last(), enText.length))
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("mini ime", enText.substring(enStops.last(), enText.length))
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, 1))
+        assertEquals("world mini ime", enText.substring(enStops.last(), enText.length))
+        // Overshot! Slide right 1 step -> shrinks cleanly back to "mini ime"
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, -1))
+        assertEquals("mini ime", enText.substring(enStops.last(), enText.length))
+        // Slide right 2 more steps -> cancels completely back to 0 chars selected!
+        assertTrue(InputConnectionController.stepPreviewStops(enText, enStops, -2))
+        assertEquals(1, enStops.size)
+        assertEquals(enText.length, enStops.last())
+        assertFalse(InputConnectionController.stepPreviewStops(enText, enStops, -1))
+
+        // 2) Japanese text with punctuation & emojis: respects punctuation and never splits surrogate pairs
+        val jaText = "今日は、いい天気😀🎉"
+        val jaStops = mutableListOf(jaText.length)
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, 1))
+        val selected1 = jaText.substring(jaStops.last(), jaText.length)
+        assertTrue(selected1.contains("😀🎉"))
+        assertFalse(Character.isLowSurrogate(selected1.first()))
+        // Step further left across punctuation
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, 2))
+        assertEquals(0, jaStops.last())
+        // Shrink all the way back -> cancelled cleanly
+        assertTrue(InputConnectionController.stepPreviewStops(jaText, jaStops, -jaStops.size))
+        assertEquals(jaText.length, jaStops.last())
+
+        // 3) Single newline is treated as its own chunk so previous paragraph isn't swallowed unexpectedly
+        val multiLine = "一行目\n"
+        val mlStops = mutableListOf(multiLine.length)
+        assertTrue(InputConnectionController.stepPreviewStops(multiLine, mlStops, 1))
+        assertEquals("\n", multiLine.substring(mlStops.last(), multiLine.length))
+    }
+
+    @Test
+    fun experimentalDakutenCustomTuningScalesAngleDistancesAndSanitizesSafely() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val filter = ImeSettings().experimentalKanaModifierFilter()
+
+        // 1) Custom circular turn angle: 30° triggers on a ~36° clockwise turn where 70° stays NONE
+        val sensitiveTurn = ExperimentalDakutenTuning(circularTurnAngleDeg = 30f)
+        val heavyTurn = ExperimentalDakutenTuning(circularTurnAngleDeg = 70f)
+        val t1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        t1.update(PostFlickDakutenMode.CIRCULAR_TURN, px(18f), px(-22f), density, 23f, sensitiveTurn)
+        assertEquals(KanaVoicingModifier.DAKUTEN, t1.voicing)
+        val t2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        t2.update(PostFlickDakutenMode.CIRCULAR_TURN, px(18f), px(-22f), density, 23f, heavyTurn)
+        assertEquals(KanaVoicingModifier.NONE, t2.voicing)
+
+        // 2) Custom deep-flick extra distance: +14dp triggers at 40dp, whereas +36dp does NOT
+        val shortDeep = ExperimentalDakutenTuning(deepFlickExtraDistanceDp = 14f)
+        val longDeep = ExperimentalDakutenTuning(deepFlickExtraDistanceDp = 36f)
+        val d1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-24f)) }
+        d1.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-40f), density, 23f, shortDeep)
+        assertEquals(KanaVoicingModifier.DAKUTEN, d1.voicing)
+        val d2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-24f)) }
+        d2.update(PostFlickDakutenMode.DEEP_FLICK, px(0f), px(-40f), density, 23f, longDeep)
+        assertEquals(KanaVoicingModifier.NONE, d2.voicing)
+
+        // 3) Custom round-trip slide distance: 9dp triggers on 10dp round-trip, whereas 24dp stays NONE
+        val shortSlide = ExperimentalDakutenTuning(slideRoundTripDistanceDp = 9f)
+        val wideSlide = ExperimentalDakutenTuning(slideRoundTripDistanceDp = 24f)
+        val s1 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        s1.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(11f), px(-28f), density, 23f, shortSlide)
+        s1.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(1f), px(-28f), density, 23f, shortSlide)
+        assertEquals(KanaVoicingModifier.DAKUTEN, s1.voicing)
+        val s2 = PostFlickDakutenTracker().apply { lock(FlickDirection.UP, px(0f), px(-28f)) }
+        s2.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(11f), px(-28f), density, 23f, wideSlide)
+        s2.update(PostFlickDakutenMode.PERPENDICULAR_SLIDE, px(1f), px(-28f), density, 23f, wideSlide)
+        assertEquals(KanaVoicingModifier.NONE, s2.voicing)
+
+        // 4) Custom hold-slide distance: 10dp triggers at 12dp slide, whereas 26dp stays NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(12f), 0f, KanaVoicingModifier.NONE, "は", filter, density, enterDistanceDp = 10f)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(12f), 0f, KanaVoicingModifier.NONE, "は", filter, density, enterDistanceDp = 26f)
+        )
+
+        // 5) SettingsRepository.sanitize clamps out-of-range experimental tuning values safely
+        val clamped = SettingsRepository.sanitize(
+            ImeSettings(
+                experimentalLongPressDelayMs = 20,
+                experimentalHoldSlideDistanceDp = 2f,
+                experimentalCircularTurnAngleDeg = 180f,
+                experimentalSlideRoundTripDistanceDp = 100f,
+                experimentalDeepFlickExtraDistanceDp = 1f,
+                experimentalReturnFlickPullbackDp = 99f
+            )
+        )
+        assertEquals(150, clamped.experimentalLongPressDelayMs)
+        assertEquals(8f, clamped.experimentalHoldSlideDistanceDp, 0.001f)
+        assertEquals(90f, clamped.experimentalCircularTurnAngleDeg, 0.001f)
+        assertEquals(32f, clamped.experimentalSlideRoundTripDistanceDp, 0.001f)
+        assertEquals(12f, clamped.experimentalDeepFlickExtraDistanceDp, 0.001f)
+        assertEquals(28f, clamped.experimentalReturnFlickPullbackDp, 0.001f)
     }
 }

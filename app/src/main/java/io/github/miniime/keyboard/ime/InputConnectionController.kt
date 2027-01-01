@@ -26,6 +26,24 @@ class InputConnectionController {
     private var cursorSessionAnchor: Int = -1
     private var cursorSessionActivePos: Int = -1
 
+    // Live Backspace left-swipe delete preview state (select while dragging left, shrink/cancel right, commit on lift)
+    data class SwipeDeletePreviewResult(
+        val selectedChars: Int = 0,
+        val previewSnippet: String = "",
+        val changed: Boolean = false
+    )
+
+    private var swipePreviewActive: Boolean = false
+    private var swipePreviewText: String? = null
+    private var swipePreviewStartOffset: Int = 0
+    private var swipePreviewInitialSelStart: Int = -1
+    private var swipePreviewInitialSelEnd: Int = -1
+    private var swipePreviewAnchorEnd: Int = -1
+    private val swipePreviewStops = ArrayList<Int>(16)
+    // Fallback mode when host editor does not support getExtractedText()
+    private var swipePreviewFallbackTextBefore: String = ""
+    private val swipePreviewFallbackLengths = ArrayList<Int>(16)
+
     fun beginCursorSession(ic: InputConnection?) {
         cursorSessionActive = true
         cursorSessionText = null
@@ -176,6 +194,92 @@ class InputConnectionController {
             if (code in 0x4E00..0x9FFF) return true
             if (code in 0xFF01..0xFF60) return true
             return false
+        }
+
+        /**
+         * Computes the start index of the word/chunk immediately preceding [endPos] in [text]
+         * for Backspace left-swipe deletion preview & commit. Never splits UTF-16 surrogate pairs
+         * or grapheme clusters (emojis).
+         */
+        fun computePreviousDeleteChunkStart(text: CharSequence, endPos: Int): Int {
+            val end = endPos.coerceIn(0, text.length)
+            if (end <= 0) return 0
+
+            var idx = end - 1
+            // Single newline counts as its own chunk so blank lines don't swallow the previous paragraph
+            if (text[idx] == '\n') {
+                return idx
+            }
+            // Skip trailing horizontal spaces first
+            while (idx > 0 && (text[idx] == ' ' || text[idx] == '\t' || text[idx] == '\u3000')) {
+                idx--
+            }
+            if (text[idx] == '\n') {
+                return idx + 1
+            }
+            val lastChar = text[idx]
+            val isAsciiWord = lastChar.isLetterOrDigit() && lastChar.code < 128
+            if (isAsciiWord) {
+                while (idx > 0 && text[idx - 1].isLetterOrDigit() && text[idx - 1].code < 128) {
+                    idx--
+                }
+            } else {
+                // Japanese / CJK / Emoji: select up to punctuation/newline or 4 grapheme clusters per step
+                val it = charBreakIterator.get()!!
+                val winStart = (idx + 1 - 64).coerceAtLeast(0)
+                val slice = text.subSequence(winStart, idx + 1).toString()
+                it.setText(slice)
+                var boundary = it.preceding(slice.length)
+                if (boundary == BreakIterator.DONE) boundary = 0
+                var taken = 1
+                val maxStep = 4
+                while (boundary > 0 && taken < maxStep) {
+                    val prevBoundary = it.preceding(boundary)
+                    if (prevBoundary == BreakIterator.DONE) break
+                    val prevCh = slice[prevBoundary]
+                    if (prevCh.isWhitespace() || prevCh in "、。！？,.!?\n") break
+                    boundary = prevBoundary
+                    taken++
+                }
+                idx = winStart + boundary
+            }
+            if (idx > 0 && idx < end && Character.isLowSurrogate(text[idx]) && Character.isHighSurrogate(text[idx - 1])) {
+                idx--
+            }
+            return idx.coerceIn(0, end - 1)
+        }
+
+        /**
+         * Pure-Kotlin step controller for Backspace swipe-delete preview stops (unit-testable).
+         */
+        fun stepPreviewStops(text: CharSequence, stops: MutableList<Int>, deltaSteps: Int): Boolean {
+            if (stops.isEmpty() || deltaSteps == 0) return false
+            var changed = false
+            if (deltaSteps > 0) {
+                repeat(deltaSteps) {
+                    val cur = stops.last()
+                    if (cur <= 0) return@repeat
+                    val next = computePreviousDeleteChunkStart(text, cur)
+                    if (next < cur) {
+                        stops.add(next)
+                        changed = true
+                    }
+                }
+            } else {
+                repeat(-deltaSteps) {
+                    if (stops.size > 1) {
+                        stops.removeAt(stops.lastIndex)
+                        changed = true
+                    }
+                }
+            }
+            return changed
+        }
+
+        fun formatSwipeDeleteSnippet(selectedText: String, maxChars: Int = 10): String {
+            val cleaned = selectedText.replace('\n', '⏎')
+            if (cleaned.length <= maxChars) return cleaned
+            return "…" + ZenzaiPromptFormatter.takeLastSurrogateSafe(cleaned, maxChars)
         }
 
         fun stripComposingSuffix(
@@ -789,6 +893,219 @@ class InputConnectionController {
 
     fun clearSwipeDeleteBuffer() {
         lastSwipeDeletedText = ""
+    }
+
+    /**
+     * Begins a live Backspace left-swipe delete preview session.
+     * Captures the current editor text & selection once so dragging left highlights the exact
+     * characters to be deleted and dragging right shrinks or cancels with zero destructive edits
+     * until [commitBackspaceSwipePreview] is called on finger lift.
+     */
+    fun beginBackspaceSwipePreview(ic: InputConnection?) {
+        resetSwipePreviewState()
+        if (ic == null) return
+        invalidateCursorSession()
+        swipePreviewActive = true
+
+        val req = ExtractedTextRequest().apply {
+            hintMaxChars = 32768
+            hintMaxLines = 500
+        }
+        val extracted = try {
+            ic.getExtractedText(req, 0)
+        } catch (_: Throwable) {
+            null
+        }
+        val fullText = extracted?.text?.toString()
+        if (extracted != null && fullText != null && extracted.selectionStart >= 0 && extracted.selectionEnd >= 0) {
+            val len = fullText.length
+            val s0 = extracted.selectionStart.coerceIn(0, len)
+            val s1 = extracted.selectionEnd.coerceIn(0, len)
+            swipePreviewText = fullText
+            swipePreviewStartOffset = extracted.startOffset.coerceAtLeast(0)
+            swipePreviewInitialSelStart = s0
+            swipePreviewInitialSelEnd = s1
+            swipePreviewAnchorEnd = maxOf(s0, s1)
+            swipePreviewStops.add(minOf(s0, s1))
+        } else {
+            swipePreviewText = null
+            swipePreviewFallbackTextBefore = ic.getTextBeforeCursor(512, 0)?.toString().orEmpty()
+            swipePreviewFallbackLengths.add(0)
+        }
+    }
+
+    /**
+     * Expands (`deltaSteps > 0`, slide left) or shrinks (`deltaSteps < 0`, slide right)
+     * the live delete-preview selection in the host editor.
+     */
+    fun stepBackspaceSwipePreview(ic: InputConnection?, deltaSteps: Int): SwipeDeletePreviewResult {
+        if (!swipePreviewActive || ic == null || deltaSteps == 0) {
+            return currentSwipePreviewResult(changed = false)
+        }
+        val text = swipePreviewText
+        if (text != null && swipePreviewStops.isNotEmpty()) {
+            val changed = stepPreviewStops(text, swipePreviewStops, deltaSteps)
+            if (changed) {
+                val curStart = swipePreviewStops.last()
+                ic.setSelection(swipePreviewStartOffset + curStart, swipePreviewStartOffset + swipePreviewAnchorEnd)
+            }
+            return currentSwipePreviewResult(changed = changed)
+        }
+
+        // Fallback path for editors without ExtractedText (e.g. WebViews)
+        var changed = false
+        val before = swipePreviewFallbackTextBefore
+        if (deltaSteps > 0) {
+            repeat(deltaSteps) {
+                val curLen = swipePreviewFallbackLengths.lastOrNull() ?: 0
+                val curPos = before.length - curLen
+                if (curPos <= 0) return@repeat
+                val nextPos = computePreviousDeleteChunkStart(before, curPos)
+                val addChars = curPos - nextPos
+                if (addChars > 0) {
+                    val graphemes = countGraphemes(before.substring(nextPos, curPos))
+                    repeat(graphemes.coerceAtLeast(1)) {
+                        sendDownUpKey(ic, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_SHIFT_ON)
+                    }
+                    swipePreviewFallbackLengths.add(curLen + addChars)
+                    changed = true
+                }
+            }
+        } else {
+            repeat(-deltaSteps) {
+                if (swipePreviewFallbackLengths.size > 1) {
+                    val prevLen = swipePreviewFallbackLengths.removeAt(swipePreviewFallbackLengths.lastIndex)
+                    val newLen = swipePreviewFallbackLengths.last()
+                    val shrinkChars = prevLen - newLen
+                    if (shrinkChars > 0) {
+                        val startPos = (before.length - prevLen).coerceAtLeast(0)
+                        val endPos = (before.length - newLen).coerceIn(startPos, before.length)
+                        val graphemes = countGraphemes(before.substring(startPos, endPos))
+                        repeat(graphemes.coerceAtLeast(1)) {
+                            sendDownUpKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON)
+                        }
+                        changed = true
+                    }
+                }
+            }
+        }
+        return currentSwipePreviewResult(changed = changed)
+    }
+
+    /**
+     * Collapses the live delete-preview selection back to 0 (cancel state while finger is still down).
+     */
+    fun clearBackspaceSwipePreviewSelection(ic: InputConnection?): SwipeDeletePreviewResult {
+        if (!swipePreviewActive || ic == null) {
+            return SwipeDeletePreviewResult(selectedChars = 0, previewSnippet = "", changed = false)
+        }
+        val text = swipePreviewText
+        if (text != null && swipePreviewStops.size > 1) {
+            val baseStop = swipePreviewStops.first()
+            swipePreviewStops.clear()
+            swipePreviewStops.add(baseStop)
+            ic.setSelection(swipePreviewStartOffset + swipePreviewInitialSelStart, swipePreviewStartOffset + swipePreviewInitialSelEnd)
+            return currentSwipePreviewResult(changed = true)
+        }
+        if (text == null && swipePreviewFallbackLengths.size > 1) {
+            val stepsToUndo = swipePreviewFallbackLengths.size - 1
+            return stepBackspaceSwipePreview(ic, -stepsToUndo)
+        }
+        return currentSwipePreviewResult(changed = false)
+    }
+
+    /**
+     * Commits the live delete-preview on finger release: deletes the currently selected range
+     * and stores it in [lastSwipeDeletedText] for right-swipe restore. If selection was shrunk
+     * back to empty (cancelled), deletes nothing.
+     */
+    fun commitBackspaceSwipePreview(ic: InputConnection?): Boolean {
+        if (!swipePreviewActive) return false
+        val text = swipePreviewText
+        val deleted: Boolean
+        if (ic != null && text != null && swipePreviewStops.isNotEmpty()) {
+            val curStart = swipePreviewStops.last()
+            val end = swipePreviewAnchorEnd
+            if (curStart < end && (swipePreviewStops.size > 1 || swipePreviewInitialSelStart != swipePreviewInitialSelEnd)) {
+                val removed = text.substring(curStart, end)
+                ic.setSelection(swipePreviewStartOffset + curStart, swipePreviewStartOffset + end)
+                ic.commitText("", 1)
+                lastSwipeDeletedText = removed
+                deleted = true
+            } else {
+                ic.setSelection(swipePreviewStartOffset + swipePreviewInitialSelStart, swipePreviewStartOffset + swipePreviewInitialSelEnd)
+                deleted = false
+            }
+        } else if (ic != null && text == null) {
+            val selLen = swipePreviewFallbackLengths.lastOrNull() ?: 0
+            if (selLen > 0) {
+                val removed = swipePreviewFallbackTextBefore.takeLast(selLen)
+                ic.commitText("", 1)
+                lastSwipeDeletedText = removed
+                deleted = true
+            } else {
+                deleted = false
+            }
+        } else {
+            deleted = false
+        }
+        resetSwipePreviewState()
+        invalidateCursorSession()
+        return deleted
+    }
+
+    /**
+     * Aborts the live delete-preview without deleting any text (e.g. on ACTION_CANCEL).
+     */
+    fun cancelBackspaceSwipePreview(ic: InputConnection?) {
+        if (!swipePreviewActive) return
+        if (ic != null) {
+            if (swipePreviewText != null && swipePreviewInitialSelStart >= 0 && swipePreviewInitialSelEnd >= 0) {
+                ic.setSelection(swipePreviewStartOffset + swipePreviewInitialSelStart, swipePreviewStartOffset + swipePreviewInitialSelEnd)
+            } else if (swipePreviewText == null && swipePreviewFallbackLengths.size > 1) {
+                stepBackspaceSwipePreview(ic, -(swipePreviewFallbackLengths.size - 1))
+            }
+        }
+        resetSwipePreviewState()
+    }
+
+    private fun currentSwipePreviewResult(changed: Boolean): SwipeDeletePreviewResult {
+        val text = swipePreviewText
+        if (text != null && swipePreviewStops.isNotEmpty()) {
+            val curStart = swipePreviewStops.last()
+            val end = swipePreviewAnchorEnd
+            if (curStart < end && swipePreviewStops.size > 1) {
+                val slice = text.substring(curStart, end)
+                return SwipeDeletePreviewResult(
+                    selectedChars = countGraphemes(slice),
+                    previewSnippet = formatSwipeDeleteSnippet(slice),
+                    changed = changed
+                )
+            }
+            return SwipeDeletePreviewResult(selectedChars = 0, previewSnippet = "", changed = changed)
+        }
+        val selLen = swipePreviewFallbackLengths.lastOrNull() ?: 0
+        if (selLen > 0) {
+            val slice = swipePreviewFallbackTextBefore.takeLast(selLen)
+            return SwipeDeletePreviewResult(
+                selectedChars = countGraphemes(slice),
+                previewSnippet = formatSwipeDeleteSnippet(slice),
+                changed = changed
+            )
+        }
+        return SwipeDeletePreviewResult(selectedChars = 0, previewSnippet = "", changed = changed)
+    }
+
+    private fun resetSwipePreviewState() {
+        swipePreviewActive = false
+        swipePreviewText = null
+        swipePreviewStartOffset = 0
+        swipePreviewInitialSelStart = -1
+        swipePreviewInitialSelEnd = -1
+        swipePreviewAnchorEnd = -1
+        swipePreviewStops.clear()
+        swipePreviewFallbackTextBefore = ""
+        swipePreviewFallbackLengths.clear()
     }
 
     /**

@@ -21,17 +21,22 @@ import android.view.View
 import androidx.core.content.ContextCompat
 import io.github.miniime.keyboard.data.FlickIndicatorStyle
 import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.LongPressDakutenMode
+import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.TouchCalibrationProfile
 import io.github.miniime.keyboard.engine.FlickAndRomajiTables
 import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaVoicingModifier
 import io.github.miniime.keyboard.engine.KeyboardInputMode
 import io.github.miniime.keyboard.engine.ProbableKey
 import io.github.miniime.keyboard.ime.EditShortcut
+import io.github.miniime.keyboard.ime.FlickDakutenGesturePhysics
 import io.github.miniime.keyboard.ime.KeyAction
 import io.github.miniime.keyboard.ime.KeySpecialVisual
 import io.github.miniime.keyboard.ime.KeySpec
 import io.github.miniime.keyboard.ime.KeyStyle
 import io.github.miniime.keyboard.ime.KeyboardLayouts
+import io.github.miniime.keyboard.ime.PostFlickDakutenTracker
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
@@ -56,7 +61,9 @@ class KeyboardCanvasView(context: Context) : View(context) {
         val probableKeys: List<ProbableKey> = emptyList(),
         val rawDxDp: Float? = null,
         val rawDyDp: Float? = null,
-        val flickAngleErrorDeg: Float? = null
+        val flickAngleErrorDeg: Float? = null,
+        val voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE,
+        val unifiedAmbiguous: Boolean = false
     )
 
     interface Listener {
@@ -73,7 +80,11 @@ class KeyboardCanvasView(context: Context) : View(context) {
         )
         fun onModifierKanaKey()
         fun onBackspaceTap(shiftHeld: Boolean)
-        fun onBackspaceSwipeDeleteStep(firstStep: Boolean)
+        fun onBackspaceSwipePreviewStart(): String? = null
+        fun onBackspaceSwipePreviewStep(deltaSteps: Int): Pair<Boolean, String?> = false to null
+        fun onBackspaceSwipePreviewClear(): Pair<Boolean, String?> = false to null
+        fun onBackspaceSwipePreviewCommit(): Boolean = false
+        fun onBackspaceSwipePreviewCancel() {}
         fun onBackspaceSwipeRestore()
         fun onEnterKey()
         fun onSpaceKey(wasUpFlick: Boolean = false)
@@ -168,18 +179,78 @@ class KeyboardCanvasView(context: Context) : View(context) {
         var trackpadAccumX: Float = 0f,
         var trackpadAccumY: Float = 0f,
         var isBackspaceSwipeActive: Boolean = false,
+        var isBackspacePreviewDelete: Boolean = false,
         var backspaceSwipeAccumX: Float = 0f,
         var backspaceSwipeMinDx: Float = 0f,
         var backspaceSwipeRestoredInGesture: Boolean = false,
+        var backspaceSwipeBanner: String? = null,
         var longPressTriggered: Boolean = false,
-        var repeatFired: Boolean = false
+        var repeatFired: Boolean = false,
+        var voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE,
+        var longPressSettleX: Float = downX,
+        var longPressSettleY: Float = downY,
+        var holdSlideActive: Boolean = false,
+        var holdSlideAnchorX: Float = downX,
+        var holdSlideAnchorY: Float = downY,
+        val postFlickTracker: PostFlickDakutenTracker = PostFlickDakutenTracker()
     )
 
     // Independent multi-pointer touch & gesture state (preserves strict touch-down order)
     private val activePointers = LinkedHashMap<Int, ActivePointer>()
     private var longPressPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var dakutenLongPressPointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var dakutenLongPressTargetStage: Int = 0
 
     private val handler = Handler(Looper.getMainLooper())
+    private val dakutenLongPressRunnable: Runnable = object : Runnable {
+        override fun run() {
+            val ptr = activePointers[dakutenLongPressPointerId] ?: return
+            val action = ptr.key.action as? KeyAction.Flick12Key ?: return
+            val lpMode = settings.effectiveLongPressDakutenMode()
+            if (!settings.isLongPressModifierAllowedForDirection(ptr.flickDirection)) return
+            val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(action.groupIndex) ?: return
+            val baseChar = group.charFor(ptr.flickDirection)
+            val filter = settings.experimentalKanaModifierFilter()
+            if (lpMode == LongPressDakutenMode.HOLD_SLIDE) {
+                if (!ptr.holdSlideActive && FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, filter)) {
+                    ptr.holdSlideActive = true
+                    ptr.holdSlideAnchorX = ptr.lastX
+                    ptr.holdSlideAnchorY = ptr.lastY
+                    ptr.voicingModifier = KanaVoicingModifier.NONE
+                    ptr.postFlickTracker.reset()
+                    listener?.onHapticFeedback(false)
+                    invalidate()
+                }
+                return
+            }
+            when (dakutenLongPressTargetStage) {
+                1 -> {
+                    if (ptr.voicingModifier == KanaVoicingModifier.NONE && FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, filter)) {
+                        ptr.voicingModifier = KanaVoicingModifier.DAKUTEN
+                        listener?.onHapticFeedback(false)
+                        invalidate()
+                        if (!settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                            FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
+                        ) {
+                            dakutenLongPressTargetStage = 2
+                            val stage2Ms = (settings.experimentalLongPressDelayMs + 40).coerceIn(180, 640).toLong()
+                            handler.postDelayed(this, stage2Ms)
+                        }
+                    }
+                }
+                2 -> {
+                    if (!settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                        ptr.voicingModifier == KanaVoicingModifier.DAKUTEN &&
+                        FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
+                    ) {
+                        ptr.voicingModifier = KanaVoicingModifier.HANDAKUTEN
+                        listener?.onHapticFeedback(true)
+                        invalidate()
+                    }
+                }
+            }
+        }
+    }
     private val backspaceRepeatRunnable = object : Runnable {
         override fun run() {
             val ptr = activePointers[longPressPointerId] ?: return
@@ -252,7 +323,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
     private val flickBarRectF = RectF()
     private val popupFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val popupAccentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val popupTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val popupTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
@@ -308,11 +379,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
         if (activePointers.isEmpty()) return
         if (modeChanged) {
             val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+            val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
             cancelTimers()
             activePointers.clear()
             activePointerByKey.clear()
             if (hadTrackpad) {
                 listener?.onTrackpadSessionStateChanged(false)
+            }
+            if (hadBsPreview) {
+                listener?.onBackspaceSwipePreviewCancel()
             }
             return
         }
@@ -479,11 +554,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
         // Index active pointers once per frame (zero per-key iterator allocations!)
         activePointerByKey.clear()
         var anyTrackpadActive = false
+        var activeBackspaceBanner: String? = null
         var latestPtr: ActivePointer? = null
         if (activePointers.isNotEmpty()) {
             for (ptr in activePointers.values) {
                 activePointerByKey[ptr.key] = ptr
                 if (ptr.isTrackpadActive) anyTrackpadActive = true
+                if (ptr.isBackspacePreviewDelete && !ptr.backspaceSwipeBanner.isNullOrEmpty()) {
+                    activeBackspaceBanner = ptr.backspaceSwipeBanner
+                }
                 latestPtr = ptr
             }
         }
@@ -544,17 +623,33 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         val iconTint = if (key.style == KeyStyle.SPECIAL && borderless) t.keyHintText else textColor
                         drawCenteredIcon(canvas, iconRes, rect, iconTint, dp(21f) * settings.keyFontScale)
                     } else {
+                        val isCenterVoicedPreview = pressingPtr != null &&
+                            key.action is KeyAction.Flick12Key &&
+                            pressingPtr.flickDirection == FlickDirection.CENTER &&
+                            pressingPtr.voicingModifier != KanaVoicingModifier.NONE
+                        val displayLabel = if (isCenterVoicedPreview) {
+                            val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull((key.action as KeyAction.Flick12Key).groupIndex)
+                            val base = group?.charFor(FlickDirection.CENTER) ?: key.label
+                            val filter = settings.experimentalKanaModifierFilter()
+                            if (settings.experimentalUnifiedModifierAiJudgeEnabled && !pressingPtr!!.holdSlideActive) {
+                                FlickAndRomajiTables.unifiedPreviewLabel(base, filter)
+                            } else {
+                                FlickAndRomajiTables.applyVoicing(base, pressingPtr!!.voicingModifier, filter)
+                            }
+                        } else {
+                            key.label
+                        }
                         val isSingleCharSpecial = key.style == KeyStyle.SPECIAL &&
                             key.action is KeyAction.CharKey &&
-                            key.label.length == 1
-                        labelPaint.color = if (key.style == KeyStyle.SPECIAL && borderless && key.label != "変換" && !isSingleCharSpecial) {
-                            t.keyHintText
-                        } else {
-                            textColor
+                            displayLabel.length == 1
+                        labelPaint.color = when {
+                            isCenterVoicedPreview -> t.accentKeyBg
+                            key.style == KeyStyle.SPECIAL && borderless && displayLabel != "変換" && !isSingleCharSpecial -> t.keyHintText
+                            else -> textColor
                         }
                         val showCrossFlickHints = key.action is KeyAction.Flick12Key && settings.show12KeyFlickHints
                         labelPaint.textSize = when {
-                            key.label.length >= 3 -> specialLabelSp * 0.92f
+                            displayLabel.length >= 3 -> specialLabelSp * 0.92f
                             isSingleCharSpecial && key.rowHeight < 0.95f -> dp(18.5f) * settings.keyFontScale
                             key.style == KeyStyle.SPECIAL || key.style == KeyStyle.SPACEBAR -> specialLabelSp
                             showCrossFlickHints -> {
@@ -564,10 +659,10 @@ class KeyboardCanvasView(context: Context) : View(context) {
                             else -> baseLabelSp
                         }
                         val maxLabelW = (rect.width() - dp(8f)).coerceAtLeast(dp(12f))
-                        val drawText = if (key.label.length > 1 && labelPaint.measureText(key.label) > maxLabelW) {
-                            TextUtils.ellipsize(key.label, labelPaint, maxLabelW, TextUtils.TruncateAt.END).toString()
+                        val drawText = if (displayLabel.length > 1 && labelPaint.measureText(displayLabel) > maxLabelW) {
+                            TextUtils.ellipsize(displayLabel, labelPaint, maxLabelW, TextUtils.TruncateAt.END).toString()
                         } else {
-                            key.label
+                            displayLabel
                         }
                         val cx = rect.centerX()
                         val cy = rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2f
@@ -616,6 +711,20 @@ class KeyboardCanvasView(context: Context) : View(context) {
             popupFillPaint.color = Color.argb(195, 0, 0, 0)
             canvas.drawRoundRect(left, top, left + pillW, top + pillH, dp(16f), dp(16f), popupFillPaint)
             canvas.drawText(trackLabel, width / 2f, top + pillH / 2f + dp(4.5f), popupTextPaint)
+        } else if (activeBackspaceBanner != null) {
+            popupTextPaint.color = Color.WHITE
+            popupTextPaint.textSize = dp(12.5f)
+            val maxW = (width - dp(24f)).coerceAtLeast(dp(140f))
+            val labelText = TextUtils.ellipsize(activeBackspaceBanner, popupTextPaint, maxW - dp(28f), TextUtils.TruncateAt.MIDDLE).toString()
+            val measuredW = popupTextPaint.measureText(labelText)
+            val pillW = (measuredW + dp(28f)).coerceIn(dp(136f), maxW)
+            val pillH = dp(32f)
+            val left = (width - pillW) / 2f
+            val top = dp(10f)
+            val isCancelled = activeBackspaceBanner.contains("キャンセル")
+            popupFillPaint.color = if (isCancelled) Color.argb(195, 70, 74, 82) else Color.argb(215, 28, 32, 40)
+            canvas.drawRoundRect(left, top, left + pillW, top + pillH, dp(16f), dp(16f), popupFillPaint)
+            canvas.drawText(labelText, width / 2f, top + pillH / 2f + dp(4.5f), popupTextPaint)
         }
 
         // Restore panel rounded clip BEFORE drawing popups so top-row key popups project cleanly
@@ -624,13 +733,45 @@ class KeyboardCanvasView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // Pure GPU flick popup / char popup (for the latest active pointer)
+        // Pure GPU flick popup / char popup / hold-slide cross overlay (for the latest active pointer)
         if (latestPtr != null && !latestPtr.isTrackpadActive && !latestPtr.isBackspaceSwipeActive) {
             val showFlowerPopup = settings.flickIndicatorStyle == FlickIndicatorStyle.FLOWER_POPUP ||
                 settings.flickIndicatorStyle == FlickIndicatorStyle.EDGE_BAR_AND_POPUP
             val pressedAction = latestPtr.key.action
-            if (pressedAction is KeyAction.Flick12Key && showFlowerPopup) {
-                drawFlickPopup(canvas, pressedAction.groupIndex, latestPtr.keyRect, latestPtr.flickDirection, t)
+            if (pressedAction is KeyAction.Flick12Key && latestPtr.holdSlideActive) {
+                val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(pressedAction.groupIndex)
+                val baseChar = group?.charFor(latestPtr.flickDirection).orEmpty()
+                if (baseChar.isNotEmpty()) {
+                    drawHoldSlideOverlay(
+                        canvas = canvas,
+                        baseChar = baseChar,
+                        anchor = latestPtr.keyRect,
+                        activeModifier = latestPtr.voicingModifier,
+                        t = t
+                    )
+                }
+            } else if (pressedAction is KeyAction.Flick12Key && showFlowerPopup) {
+                drawFlickPopup(
+                    canvas = canvas,
+                    groupIndex = pressedAction.groupIndex,
+                    anchor = latestPtr.keyRect,
+                    activeFlickDir = latestPtr.flickDirection,
+                    voicingModifier = latestPtr.voicingModifier,
+                    unifiedAiPreview = settings.experimentalUnifiedModifierAiJudgeEnabled && !latestPtr.holdSlideActive,
+                    t = t
+                )
+            } else if (pressedAction is KeyAction.Flick12Key && latestPtr.voicingModifier != KanaVoicingModifier.NONE) {
+                val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(pressedAction.groupIndex)
+                val baseChar = group?.charFor(latestPtr.flickDirection).orEmpty()
+                val filter = settings.experimentalKanaModifierFilter()
+                val voicedChar = if (settings.experimentalUnifiedModifierAiJudgeEnabled && !latestPtr.holdSlideActive) {
+                    FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                } else {
+                    FlickAndRomajiTables.applyVoicing(baseChar, latestPtr.voicingModifier, filter)
+                }
+                if (voicedChar.isNotEmpty()) {
+                    drawVoicingPreviewPill(canvas, voicedChar, latestPtr.keyRect, t)
+                }
             } else if (pressedAction is KeyAction.CharKey && settings.showCharKeyPopup) {
                 drawCharPopup(canvas, pressedAction, latestPtr.keyRect, latestPtr.flickDirection, t)
             }
@@ -783,6 +924,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
         groupIndex: Int,
         anchor: RectF,
         activeFlickDir: FlickDirection,
+        voicingModifier: KanaVoicingModifier,
+        unifiedAiPreview: Boolean = false,
         t: ResolvedTheme
     ) {
         val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
@@ -799,17 +942,27 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
         popupFillPaint.color = t.popupBg
         popupAccentPaint.color = t.accentKeyBg
-        popupTextPaint.textSize = dp(19f)
 
         fun drawPetal(dir: FlickDirection, px: Float, py: Float) {
-            val ch = group.charFor(dir)
-            if (ch.isEmpty()) return
+            val rawCh = group.charFor(dir)
+            if (rawCh.isEmpty()) return
             val isSelected = dir == activeFlickDir
+            val filter = settings.experimentalKanaModifierFilter()
+            val ch = if (isSelected && voicingModifier != KanaVoicingModifier.NONE) {
+                if (unifiedAiPreview) {
+                    FlickAndRomajiTables.unifiedPreviewLabel(rawCh, filter)
+                } else {
+                    FlickAndRomajiTables.applyVoicing(rawCh, voicingModifier, filter)
+                }
+            } else {
+                rawCh
+            }
             val pad = dp(1.5f)
             popupRectF.set(px - cell / 2f + pad, py - cell / 2f + pad, px + cell / 2f - pad, py + cell / 2f - pad)
             popupShadowRectF.set(popupRectF.left, popupRectF.top + shadowOffset, popupRectF.right, popupRectF.bottom + shadowOffset)
             canvas.drawRoundRect(popupShadowRectF, radius, radius, popupShadowPaint)
             canvas.drawRoundRect(popupRectF, radius, radius, if (isSelected) popupAccentPaint else popupFillPaint)
+            popupTextPaint.textSize = if (ch.length > 1) dp(13.5f) else dp(19f)
             popupTextPaint.color = if (isSelected) t.accentKeyText else t.popupText
             val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f
             canvas.drawText(ch, popupRectF.centerX(), textY, popupTextPaint)
@@ -820,6 +973,89 @@ class KeyboardCanvasView(context: Context) : View(context) {
         drawPetal(FlickDirection.UP, cx, cy - cell)
         drawPetal(FlickDirection.RIGHT, cx + cell, cy)
         drawPetal(FlickDirection.DOWN, cx, cy + cell)
+    }
+
+    private fun drawHoldSlideOverlay(
+        canvas: Canvas,
+        baseChar: String,
+        anchor: RectF,
+        activeModifier: KanaVoicingModifier,
+        t: ResolvedTheme
+    ) {
+        val filter = settings.experimentalKanaModifierFilter()
+        val dakutenChar = FlickAndRomajiTables.toDakuten(baseChar, filter)
+        val handakutenChar = FlickAndRomajiTables.toHandakuten(baseChar)
+        val smallChar = FlickAndRomajiTables.toSmallKana(baseChar, filter)
+
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val cell = dp(if (isLandscape) 34f else 42f)
+        val minCx = cell * 1.6f
+        val maxCx = width - cell * 1.6f
+        val cx = if (maxCx >= minCx) anchor.centerX().coerceIn(minCx, maxCx) else width / 2f
+        val minCy = (-this.top.toFloat() + dp(4f) + cell * 1.5f).coerceAtMost(cell * 1.6f)
+        val maxCy = height - cell * 1.1f
+        val cy = if (maxCy >= minCy) (anchor.top - cell * 0.45f).coerceIn(minCy, maxCy) else height / 2f
+        val radius = dp(10f)
+        val shadowOffset = dp(2f)
+
+        popupFillPaint.color = t.popupBg
+        popupAccentPaint.color = t.accentKeyBg
+
+        fun drawCell(mod: KanaVoicingModifier, ch: String, hint: String?, px: Float, py: Float) {
+            val isSelected = activeModifier == mod
+            val pad = dp(1.5f)
+            popupRectF.set(px - cell / 2f + pad, py - cell / 2f + pad, px + cell / 2f - pad, py + cell / 2f - pad)
+            popupShadowRectF.set(popupRectF.left, popupRectF.top + shadowOffset, popupRectF.right, popupRectF.bottom + shadowOffset)
+            canvas.drawRoundRect(popupShadowRectF, radius, radius, popupShadowPaint)
+            canvas.drawRoundRect(popupRectF, radius, radius, if (isSelected) popupAccentPaint else popupFillPaint)
+            popupTextPaint.textSize = dp(19f)
+            popupTextPaint.color = if (isSelected) t.accentKeyText else t.popupText
+            val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f -
+                if (hint != null) dp(2.5f) else 0f
+            canvas.drawText(ch, popupRectF.centerX(), textY, popupTextPaint)
+            if (hint != null) {
+                subLabelPaint.textSize = dp(8.5f)
+                subLabelPaint.color = if (isSelected) ThemeResolver.applyAlpha(t.accentKeyText, 0.85f) else t.keyHintText
+                canvas.drawText(hint, popupRectF.centerX(), popupRectF.bottom - dp(3.5f), subLabelPaint)
+            }
+        }
+
+        drawCell(KanaVoicingModifier.NONE, baseChar, null, cx, cy)
+        if (dakutenChar != null) {
+            drawCell(KanaVoicingModifier.DAKUTEN, dakutenChar, "→濁", cx + cell, cy)
+        }
+        if (handakutenChar != null) {
+            drawCell(KanaVoicingModifier.HANDAKUTEN, handakutenChar, "↑半", cx, cy - cell)
+        }
+        if (smallChar != null) {
+            drawCell(KanaVoicingModifier.SMALL_KANA, smallChar, "←小", cx - cell, cy)
+        }
+    }
+
+    private fun drawVoicingPreviewPill(
+        canvas: Canvas,
+        voicedChar: String,
+        anchor: RectF,
+        t: ResolvedTheme
+    ) {
+        val isWide = voicedChar.length > 1
+        val boxW = dp(if (isWide) 68f else 46f)
+        val boxH = dp(46f)
+        val minCx = boxW / 2f + dp(4f)
+        val maxCx = width - boxW / 2f - dp(4f)
+        val cx = if (maxCx >= minCx) anchor.centerX().coerceIn(minCx, maxCx) else width / 2f
+        val minTop = (-this.top.toFloat() + dp(4f)).coerceAtMost(dp(4f))
+        val top = (anchor.top - boxH - dp(8f)).coerceAtLeast(minTop)
+        popupRectF.set(cx - boxW / 2f, top, cx + boxW / 2f, top + boxH)
+        popupShadowRectF.set(popupRectF.left, popupRectF.top + dp(2f), popupRectF.right, popupRectF.bottom + dp(2f))
+        val radius = dp(12f)
+        canvas.drawRoundRect(popupShadowRectF, radius, radius, popupShadowPaint)
+        popupAccentPaint.color = t.accentKeyBg
+        canvas.drawRoundRect(popupRectF, radius, radius, popupAccentPaint)
+        popupTextPaint.color = t.accentKeyText
+        popupTextPaint.textSize = dp(if (isWide) 17.5f else 23f)
+        val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f
+        canvas.drawText(voicedChar, popupRectF.centerX(), textY, popupTextPaint)
     }
 
     private fun drawCharPopup(
@@ -919,10 +1155,14 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
             MotionEvent.ACTION_CANCEL -> {
                 val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+                val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
                 cancelTimers()
                 activePointers.clear()
                 if (hadTrackpad) {
                     listener?.onTrackpadSessionStateChanged(false)
+                }
+                if (hadBsPreview) {
+                    listener?.onBackspaceSwipePreviewCancel()
                 }
                 invalidate()
                 return true
@@ -944,10 +1184,12 @@ class KeyboardCanvasView(context: Context) : View(context) {
             val ptr = activePointers[pid] ?: continue
             val rawX = event.getX(i)
             val rawY = event.getY(i)
+            val skipLiftoffFilter = ptr.holdSlideActive || ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
             val (evalX, evalY) = if (isLiftUp &&
                 pid == liftingPointerId &&
                 settings.liftoffDriftFilterEnabled &&
-                ptr.key.action is KeyAction.Flick12Key
+                ptr.key.action is KeyAction.Flick12Key &&
+                !skipLiftoffFilter
             ) {
                 TouchFlickPhysics.filterLiftoffPoint(
                     downX = ptr.downX,
@@ -987,25 +1229,132 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
         when (action) {
             is KeyAction.Flick12Key -> {
+                val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(action.groupIndex)
                 val keyCal = calibrationProfileProvider?.invoke()?.twelveKey?.get(action.groupIndex)
                 val angleComp = TouchFlickPhysics.effectiveFlickAngleDeg(
                     calibration = keyCal,
                     autoAngleEnabled = settings.autoFlickAngleCalibrationEnabled
                 )
-                val newDir = TouchFlickPhysics.evaluateFlickDirection(
-                    dxPx = totalDx,
-                    dyPx = totalDy,
-                    elapsedMs = elapsedMs,
-                    currentDirection = ptr.flickDirection,
-                    baseThresholdDp = settings.flickSensitivityDp,
-                    density = density,
-                    groupIndex = action.groupIndex,
-                    angleCompensationDeg = angleComp
-                )
-                if (newDir != ptr.flickDirection) {
-                    ptr.flickDirection = newDir
-                    listener?.onHapticFeedback(false)
-                    invalidate()
+                val filter = settings.experimentalKanaModifierFilter()
+                val lpMode = settings.effectiveLongPressDakutenMode()
+                if (ptr.holdSlideActive) {
+                    val baseChar = group?.charFor(ptr.flickDirection).orEmpty()
+                    val nextMod = FlickDakutenGesturePhysics.evaluateHoldSlideModifier(
+                        dxPx = x - ptr.holdSlideAnchorX,
+                        dyPx = y - ptr.holdSlideAnchorY,
+                        current = ptr.voicingModifier,
+                        baseChar = baseChar,
+                        filter = filter,
+                        density = density,
+                        enterDistanceDp = settings.experimentalHoldSlideDistanceDp
+                    )
+                    if (nextMod != ptr.voicingModifier) {
+                        ptr.voicingModifier = nextMod
+                        listener?.onHapticFeedback(nextMod == KanaVoicingModifier.HANDAKUTEN)
+                        invalidate()
+                    }
+                    return
+                }
+                val postFlickMode = settings.experimentalPostFlickDakutenMode
+                if (postFlickMode != PostFlickDakutenMode.OFF && ptr.postFlickTracker.isLocked) {
+                    val (rotDx, rotDy) = TouchFlickPhysics.unrotateFlickVector(totalDx, totalDy, angleComp)
+                    val res = ptr.postFlickTracker.update(
+                        mode = postFlickMode,
+                        rotDxPx = rotDx,
+                        rotDyPx = rotDy,
+                        density = density,
+                        baseThresholdDp = settings.flickSensitivityDp,
+                        tuning = settings.experimentalDakutenTuning()
+                    )
+                    if (res.unlockedToCenter) {
+                        ptr.flickDirection = FlickDirection.CENTER
+                        ptr.voicingModifier = KanaVoicingModifier.NONE
+                        ptr.longPressSettleX = x
+                        ptr.longPressSettleY = y
+                        scheduleDakutenLongPressIfApplicable(ptr)
+                        listener?.onHapticFeedback(false)
+                        invalidate()
+                    } else if (res.voicingChanged) {
+                        val effectiveVoicing = if (settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                            res.voicing != KanaVoicingModifier.NONE
+                        ) {
+                            KanaVoicingModifier.DAKUTEN
+                        } else {
+                            res.voicing
+                        }
+                        val baseChar = group?.charFor(ptr.flickDirection).orEmpty()
+                        val prevDisplayed = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                            if (ptr.voicingModifier == KanaVoicingModifier.NONE) baseChar else FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                        } else {
+                            FlickAndRomajiTables.applyVoicing(baseChar, ptr.voicingModifier, filter)
+                        }
+                        val nextDisplayed = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                            if (effectiveVoicing == KanaVoicingModifier.NONE) baseChar else FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                        } else {
+                            FlickAndRomajiTables.applyVoicing(baseChar, effectiveVoicing, filter)
+                        }
+                        ptr.voicingModifier = effectiveVoicing
+                        if (effectiveVoicing != KanaVoicingModifier.NONE) {
+                            if (dakutenLongPressPointerId == ptr.pointerId) {
+                                cancelDakutenLongPressTimer()
+                            }
+                        } else {
+                            ptr.longPressSettleX = x
+                            ptr.longPressSettleY = y
+                            scheduleDakutenLongPressIfApplicable(ptr)
+                        }
+                        if (nextDisplayed != prevDisplayed) {
+                            val isActualStage2 = !settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                                effectiveVoicing == KanaVoicingModifier.HANDAKUTEN &&
+                                FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
+                            listener?.onHapticFeedback(isActualStage2)
+                            invalidate()
+                        }
+                    } else if (settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                        val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
+                        if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
+                            ptr.longPressSettleX = x
+                            ptr.longPressSettleY = y
+                            scheduleDakutenLongPressIfApplicable(ptr)
+                        }
+                    }
+                } else {
+                    val newDir = TouchFlickPhysics.evaluateFlickDirection(
+                        dxPx = totalDx,
+                        dyPx = totalDy,
+                        elapsedMs = elapsedMs,
+                        currentDirection = ptr.flickDirection,
+                        baseThresholdDp = settings.flickSensitivityDp,
+                        density = density,
+                        groupIndex = action.groupIndex,
+                        angleCompensationDeg = angleComp
+                    )
+                    if (newDir != ptr.flickDirection) {
+                        ptr.flickDirection = newDir
+                        ptr.voicingModifier = KanaVoicingModifier.NONE
+                        ptr.longPressSettleX = x
+                        ptr.longPressSettleY = y
+                        val targetChar = group?.charFor(newDir).orEmpty()
+                        if (newDir != FlickDirection.CENTER &&
+                            postFlickMode != PostFlickDakutenMode.OFF &&
+                            FlickAndRomajiTables.hasPrimaryKanaModifier(targetChar, filter)
+                        ) {
+                            val (rotDx, rotDy) = TouchFlickPhysics.unrotateFlickVector(totalDx, totalDy, angleComp)
+                            ptr.postFlickTracker.lock(newDir, rotDx, rotDy)
+                        } else {
+                            ptr.postFlickTracker.reset()
+                        }
+                        scheduleDakutenLongPressIfApplicable(ptr)
+                        listener?.onHapticFeedback(false)
+                        invalidate()
+                    } else if (settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                        val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
+                        if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
+                            ptr.longPressSettleX = x
+                            ptr.longPressSettleY = y
+                            scheduleDakutenLongPressIfApplicable(ptr)
+                        }
+                    }
                 }
             }
 
@@ -1149,32 +1498,60 @@ class KeyboardCanvasView(context: Context) : View(context) {
             }
 
             is KeyAction.BackspaceKey -> {
-                val trigger = dp(24f)
+                val trigger = dp(20f)
+                val cancelReturnZone = -dp(12f)
                 if (totalDx < ptr.backspaceSwipeMinDx) {
                     ptr.backspaceSwipeMinDx = totalDx
                 }
-                if (settings.backspaceSwipeDeleteWord && totalDx < -trigger && !ptr.backspaceSwipeRestoredInGesture) {
-                    if (!ptr.isBackspaceSwipeActive) {
+                if (settings.backspaceSwipeDeleteWord && !ptr.backspaceSwipeRestoredInGesture) {
+                    if (!ptr.isBackspaceSwipeActive && totalDx < -trigger) {
                         ptr.isBackspaceSwipeActive = true
+                        ptr.isBackspacePreviewDelete = true
                         if (longPressPointerId == ptr.pointerId) cancelTimers()
                         ptr.backspaceSwipeAccumX = 0f
-                        listener?.onBackspaceSwipeDeleteStep(firstStep = true)
-                        listener?.onHapticFeedback(true)
-                    } else if (deltaX < 0f) {
-                        ptr.backspaceSwipeAccumX += deltaX
-                        val stepPx = dp(28f)
-                        while (ptr.backspaceSwipeAccumX <= -stepPx) {
-                            listener?.onBackspaceSwipeDeleteStep(firstStep = false)
-                            listener?.onHapticFeedback(false)
-                            ptr.backspaceSwipeAccumX += stepPx
+                        ptr.backspaceSwipeBanner = listener?.onBackspaceSwipePreviewStart()
+                        val (changed, banner) = listener?.onBackspaceSwipePreviewStep(1) ?: (false to null)
+                        ptr.backspaceSwipeBanner = banner ?: ptr.backspaceSwipeBanner
+                        if (changed) {
+                            listener?.onHapticFeedback(true)
+                        }
+                        invalidate()
+                    } else if (ptr.isBackspacePreviewDelete) {
+                        if (totalDx >= cancelReturnZone) {
+                            // Returning finger onto Backspace key immediately snaps selection back to 0 (cancel)
+                            ptr.backspaceSwipeAccumX = 0f
+                            val (changed, banner) = listener?.onBackspaceSwipePreviewClear() ?: (false to null)
+                            ptr.backspaceSwipeBanner = banner
+                            if (changed) {
+                                listener?.onHapticFeedback(false)
+                            }
+                            invalidate()
+                        } else {
+                            ptr.backspaceSwipeAccumX += deltaX
+                            val stepPx = dp(24f)
+                            var stepDelta = 0
+                            while (ptr.backspaceSwipeAccumX <= -stepPx) {
+                                stepDelta++
+                                ptr.backspaceSwipeAccumX += stepPx
+                            }
+                            while (ptr.backspaceSwipeAccumX >= stepPx) {
+                                stepDelta--
+                                ptr.backspaceSwipeAccumX -= stepPx
+                            }
+                            if (stepDelta != 0) {
+                                val (changed, banner) = listener?.onBackspaceSwipePreviewStep(stepDelta) ?: (false to null)
+                                ptr.backspaceSwipeBanner = banner
+                                if (changed) {
+                                    listener?.onHapticFeedback(false)
+                                }
+                                invalidate()
+                            }
                         }
                     }
                 }
-                // Restore triggers either on a direct right swipe (>= 16dp) OR by reversing rightward (>= 24dp)
-                // after swiping left to delete — works comfortably even on the screen's right edge!
-                val reversedRight = ptr.isBackspaceSwipeActive && (totalDx - ptr.backspaceSwipeMinDx) >= dp(24f)
+                // Direct right swipe on Backspace restores the previously committed swipe-deleted text
                 val directRight = !ptr.isBackspaceSwipeActive && totalDx >= dp(16f)
-                if (settings.backspaceRightSwipeRestore && (reversedRight || directRight) && !ptr.backspaceSwipeRestoredInGesture) {
+                if (settings.backspaceRightSwipeRestore && directRight && !ptr.backspaceSwipeRestoredInGesture) {
                     ptr.isBackspaceSwipeActive = true
                     ptr.backspaceSwipeRestoredInGesture = true
                     if (longPressPointerId == ptr.pointerId) cancelTimers()
@@ -1222,8 +1599,21 @@ class KeyboardCanvasView(context: Context) : View(context) {
         if (longPressPointerId == pointerId) {
             cancelTimers()
         }
+        if (dakutenLongPressPointerId == pointerId) {
+            cancelDakutenLongPressTimer()
+        }
         if (ptr.isTrackpadActive) {
             listener?.onTrackpadSessionStateChanged(false)
+        }
+        if (ptr.isBackspacePreviewDelete) {
+            if (canceled) {
+                listener?.onBackspaceSwipePreviewCancel()
+            } else {
+                val deleted = listener?.onBackspaceSwipePreviewCommit() ?: false
+                if (deleted) {
+                    listener?.onHapticFeedback(false)
+                }
+            }
         }
         if (!canceled && !ptr.isTrackpadActive && !ptr.isBackspaceSwipeActive && !ptr.longPressTriggered && !ptr.repeatFired) {
             dispatchKeyAction(ptr, ptr.key.action, ptr.flickDirection)
@@ -1249,7 +1639,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
         val (biasXdp, biasYdp) = TouchFlickPhysics.effective12KeyBiasDp(keyCal, settings.autoHitboxCalibrationEnabled)
         val dxPx = ptr.effectiveEndX - ptr.downX
         val dyPx = ptr.effectiveEndY - ptr.downY
-        val probableKeys = if (settings.spatialTypoCorrectionEnabled && grid.mode == KeyboardInputMode.JA_12KEY) {
+        val usedVoicingGesture = ptr.holdSlideActive || ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
+        val probableKeys = if (!usedVoicingGesture && settings.spatialTypoCorrectionEnabled && grid.mode == KeyboardInputMode.JA_12KEY) {
             val neighbors = ArrayList<Pair<Int, SpatialKeyCandidate>>(11)
             for ((k, r) in keyRects) {
                 val act = k.action as? KeyAction.Flick12Key ?: continue
@@ -1276,12 +1667,23 @@ class KeyboardCanvasView(context: Context) : View(context) {
         val safeDensity = density.coerceAtLeast(1f)
         val rawDxDp = (ptr.downX - ptr.keyRect.centerX()) / safeDensity
         val rawDyDp = (ptr.downY - ptr.keyRect.centerY()) / safeDensity
-        val flickErr = TouchFlickPhysics.computeFlickAngleErrorDeg(dxPx, dyPx, dir, safeDensity)
+        val flickErr = if (usedVoicingGesture) {
+            null
+        } else {
+            TouchFlickPhysics.computeFlickAngleErrorDeg(dxPx, dyPx, dir, safeDensity)
+        }
+        val baseChar = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex)?.charFor(dir).orEmpty()
+        val isUnifiedAmbiguous = settings.experimentalUnifiedModifierAiJudgeEnabled &&
+            !ptr.holdSlideActive &&
+            ptr.voicingModifier != KanaVoicingModifier.NONE &&
+            FlickAndRomajiTables.unifiedAmbiguousPair(baseChar, settings.experimentalKanaModifierFilter()) != null
         return Flick12TouchMeta(
             probableKeys = probableKeys,
             rawDxDp = rawDxDp,
             rawDyDp = rawDyDp,
-            flickAngleErrorDeg = flickErr
+            flickAngleErrorDeg = flickErr,
+            voicingModifier = ptr.voicingModifier,
+            unifiedAmbiguous = isUnifiedAmbiguous
         )
     }
 
@@ -1363,6 +1765,9 @@ class KeyboardCanvasView(context: Context) : View(context) {
                     handler.postDelayed(longPressRunnable, 420L)
                 }
             }
+            is KeyAction.Flick12Key -> {
+                scheduleDakutenLongPressIfApplicable(ptr)
+            }
             else -> {
                 // Do NOT cancel an existing Backspace/Cursor repeat timer when a secondary finger
                 // touches a non-long-press key such as Shift (enables smooth Shift+Backspace chords).
@@ -1370,11 +1775,38 @@ class KeyboardCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun scheduleDakutenLongPressIfApplicable(ptr: ActivePointer) {
+        val lpMode = settings.effectiveLongPressDakutenMode()
+        if (!settings.isLongPressModifierAllowedForDirection(ptr.flickDirection) || ptr.holdSlideActive) {
+            if (dakutenLongPressPointerId == ptr.pointerId) {
+                cancelDakutenLongPressTimer()
+            }
+            return
+        }
+        val action = ptr.key.action as? KeyAction.Flick12Key ?: return
+        val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(action.groupIndex) ?: return
+        val baseChar = group.charFor(ptr.flickDirection)
+        cancelDakutenLongPressTimer()
+        if (FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, settings.experimentalKanaModifierFilter())) {
+            dakutenLongPressPointerId = ptr.pointerId
+            dakutenLongPressTargetStage = 1
+            val delayMs = settings.experimentalLongPressDelayMs.coerceIn(150, 600).toLong()
+            handler.postDelayed(dakutenLongPressRunnable, delayMs)
+        }
+    }
+
+    private fun cancelDakutenLongPressTimer() {
+        dakutenLongPressPointerId = MotionEvent.INVALID_POINTER_ID
+        dakutenLongPressTargetStage = 0
+        handler.removeCallbacks(dakutenLongPressRunnable)
+    }
+
     private fun cancelTimers() {
         longPressPointerId = MotionEvent.INVALID_POINTER_ID
         handler.removeCallbacks(longPressRunnable)
         handler.removeCallbacks(backspaceRepeatRunnable)
         handler.removeCallbacks(cursorRepeatRunnable)
+        cancelDakutenLongPressTimer()
     }
 
     private fun findExactKeyAt(x: Float, y: Float): Pair<KeySpec, RectF>? {
@@ -1480,11 +1912,15 @@ class KeyboardCanvasView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         val hadTrackpad = activePointers.values.any { it.isTrackpadActive }
+        val hadBsPreview = activePointers.values.any { it.isBackspacePreviewDelete }
         cancelTimers()
         activePointers.clear()
         activePointerByKey.clear()
         if (hadTrackpad) {
             listener?.onTrackpadSessionStateChanged(false)
+        }
+        if (hadBsPreview) {
+            listener?.onBackspaceSwipePreviewCancel()
         }
         bgDecodeGeneration.incrementAndGet()
         cachedBgImagePath = null
