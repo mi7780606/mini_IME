@@ -49,9 +49,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,8 +61,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -88,10 +92,15 @@ import io.github.miniime.keyboard.data.TouchCalibrationProfile
 import io.github.miniime.keyboard.data.TouchCalibrationStore
 import io.github.miniime.keyboard.engine.FlickAndRomajiTables
 import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaVoicingModifier
+import io.github.miniime.keyboard.ime.FlickDakutenGesturePhysics
+import io.github.miniime.keyboard.ime.PostFlickDakutenTracker
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -658,6 +667,14 @@ fun GboardWuGesturesScreen(
                         onCheckedChange = { v -> onUpdate { it.copy(experimentalGestureSmallTsuEnabled = v) } }
                     )
                 }
+            }
+            item {
+                ExperimentalDakutenTestPad(
+                    settings = settings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -1964,5 +1981,796 @@ private fun FlickDirectionGuideChip(
             color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExperimentalDakutenTestPad(
+    settings: ImeSettings,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+
+    // Curated 12-key rows covering every modifier archetype: は(濁/半), た(つ:づ/っ), あ(ぁぃぅぇぉ/ゔ), か(濁), や(ゃゅょ)
+    val testableGroups = remember { listOf(5, 3, 0, 1, 7) }
+    var selectedGroupIndex by remember { mutableIntStateOf(5) } // Default to は row
+    val group = FlickAndRomajiTables.twelveKeyGroups[selectedGroupIndex]
+
+    var isTouching by remember { mutableStateOf(false) }
+    var downPos by remember { mutableStateOf<Offset?>(null) }
+    var currentPos by remember { mutableStateOf<Offset?>(null) }
+    var trailPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var activeDirection by remember { mutableStateOf(FlickDirection.CENTER) }
+    var activeModifier by remember { mutableStateOf(KanaVoicingModifier.NONE) }
+    var holdSlideActive by remember { mutableStateOf(false) }
+    var triggerSource by remember { mutableStateOf("待機中") }
+
+    var lastConfirmedChar by remember { mutableStateOf<String?>(null) }
+    var lastConfirmedDetail by remember { mutableStateOf("仮想キーを触って各ジェスチャーの判定を試せます") }
+    var recentChars by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val latestSettings by rememberUpdatedState(settings)
+    val latestGroupIndex by rememberUpdatedState(selectedGroupIndex)
+
+    val filter = settings.experimentalKanaModifierFilter()
+    val unifiedAi = settings.experimentalUnifiedModifierAiJudgeEnabled
+    val lpMode = settings.effectiveLongPressDakutenMode()
+    val postMode = settings.experimentalPostFlickDakutenMode
+    val anyFeatureOn = lpMode != LongPressDakutenMode.OFF || postMode != PostFlickDakutenMode.OFF
+
+    fun resolveDisplayChar(
+        base: String,
+        mod: KanaVoicingModifier,
+        wasHoldSlide: Boolean,
+        curSettings: ImeSettings
+    ): String {
+        if (base.isEmpty() || mod == KanaVoicingModifier.NONE) return base
+        val f = curSettings.experimentalKanaModifierFilter()
+        return if (curSettings.experimentalUnifiedModifierAiJudgeEnabled && !wasHoldSlide) {
+            FlickAndRomajiTables.unifiedPreviewLabel(base, f)
+        } else {
+            FlickAndRomajiTables.applyVoicing(base, mod, f)
+        }
+    }
+
+    fun modifierKindLabel(
+        base: String,
+        mod: KanaVoicingModifier,
+        wasHoldSlide: Boolean,
+        curSettings: ImeSettings
+    ): String {
+        if (mod == KanaVoicingModifier.NONE) return "清音"
+        val f = curSettings.experimentalKanaModifierFilter()
+        if (curSettings.experimentalUnifiedModifierAiJudgeEnabled &&
+            !wasHoldSlide &&
+            FlickAndRomajiTables.unifiedAmbiguousPair(base, f) != null
+        ) {
+            return "AI自動判断"
+        }
+        val out = FlickAndRomajiTables.applyVoicing(base, mod, f)
+        return when {
+            out == FlickAndRomajiTables.toHandakuten(base) -> "半濁音"
+            out == FlickAndRomajiTables.toSmallKana(base, f) -> "小文字"
+            out == FlickAndRomajiTables.toDakuten(base, f) -> "濁音"
+            else -> "清音"
+        }
+    }
+
+    fun directionName(dir: FlickDirection): String = when (dir) {
+        FlickDirection.CENTER -> "タップ"
+        FlickDirection.LEFT -> "左フリック"
+        FlickDirection.UP -> "上フリック"
+        FlickDirection.RIGHT -> "右フリック"
+        FlickDirection.DOWN -> "下フリック"
+    }
+
+    val liveBaseChar = group.charFor(activeDirection)
+    val liveDisplayChar = resolveDisplayChar(liveBaseChar, activeModifier, holdSlideActive, settings)
+    val headerChar = if (isTouching) liveDisplayChar else (lastConfirmedChar ?: group.center)
+    val isModifiedActive = if (isTouching) {
+        activeModifier != KanaVoicingModifier.NONE || holdSlideActive
+    } else {
+        lastConfirmedChar != null && lastConfirmedChar != group.center
+    }
+    val headerLine1 = if (isTouching) {
+        val kind = modifierKindLabel(liveBaseChar, activeModifier, holdSlideActive, settings)
+        "判定：$liveDisplayChar（$kind・${directionName(activeDirection)}）"
+    } else {
+        lastConfirmedDetail
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant
+    val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineColor = MaterialTheme.colorScheme.outline
+    val edgeBarColor = if (settings.flickIndicatorColorArgb != 0L) {
+        Color(settings.flickIndicatorColorArgb.toInt())
+    } else {
+        primaryColor
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 2.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isModifiedActive) primaryColor.copy(alpha = 0.65f) else outlineColor.copy(alpha = 0.28f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header & test key switcher
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "判定テスト（仮想キー）",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryColor
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    testableGroups.forEach { gIdx ->
+                        val gLabel = FlickAndRomajiTables.twelveKeyGroups[gIdx].center
+                        val selected = selectedGroupIndex == gIdx
+                        Surface(
+                            onClick = {
+                                selectedGroupIndex = gIdx
+                                lastConfirmedChar = null
+                                lastConfirmedDetail = "「$gLabel」キーで判定を試せます"
+                                triggerSource = "待機中"
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) primaryColor else surfaceVariantColor
+                        ) {
+                            Text(
+                                text = gLabel,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) onPrimaryColor else onSurfaceVariantColor,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live detection readout
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = if (headerChar.length > 1) 56.dp else 44.dp, height = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            when {
+                                isTouching && activeModifier != KanaVoicingModifier.NONE -> primaryColor
+                                isTouching && holdSlideActive -> tertiaryColor
+                                lastConfirmedChar != null -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> surfaceVariantColor
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = headerChar,
+                        fontSize = if (headerChar.length > 1) 15.sp else 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            isTouching && activeModifier != KanaVoicingModifier.NONE -> onPrimaryColor
+                            isTouching && holdSlideActive -> MaterialTheme.colorScheme.onTertiary
+                            lastConfirmedChar != null -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> onSurfaceVariantColor
+                        }
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerLine1,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isTouching && activeModifier != KanaVoicingModifier.NONE) {
+                            primaryColor
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    Text(
+                        text = if (!anyFeatureOn) {
+                            "上の長押しまたはフリック後ジェスチャーをオンにして試してください"
+                        } else {
+                            "状態：$triggerSource"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onSurfaceVariantColor
+                    )
+                }
+            }
+
+            // Spacious interactive 12-key virtual test arena (consumes gestures so LazyColumn never scrolls)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(216.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val downTimeMs = down.uptimeMillis
+                            val startPos = down.position
+                            val grpIdx = latestGroupIndex
+                            val grp = FlickAndRomajiTables.twelveKeyGroups[grpIdx]
+
+                            downPos = startPos
+                            currentPos = startPos
+                            trailPoints = listOf(startPos)
+                            isTouching = true
+                            activeDirection = FlickDirection.CENTER
+                            activeModifier = KanaVoicingModifier.NONE
+                            holdSlideActive = false
+                            triggerSource = "押下中"
+
+                            var curDir = FlickDirection.CENTER
+                            var curMod = KanaVoicingModifier.NONE
+                            var isHoldSlide = false
+                            var holdAnchor = startPos
+                            var settlePos = startPos
+                            var lastPos = startPos
+                            val postTracker = PostFlickDakutenTracker()
+                            val samples = ArrayList<TouchSample>(8)
+                            samples.add(TouchSample(startPos.x, startPos.y, downTimeMs))
+                            var lpJob: Job? = null
+
+                            fun cancelLp() {
+                                lpJob?.cancel()
+                                lpJob = null
+                            }
+
+                            fun scheduleLp(forDir: FlickDirection) {
+                                cancelLp()
+                                val s = latestSettings
+                                val mode = s.effectiveLongPressDakutenMode()
+                                if (mode == LongPressDakutenMode.OFF || isHoldSlide) return
+                                val baseCh = grp.charFor(forDir)
+                                val f = s.experimentalKanaModifierFilter()
+                                if (!FlickAndRomajiTables.hasPrimaryKanaModifier(baseCh, f)) return
+                                lpJob = coroutineScope.launch {
+                                    if (mode == LongPressDakutenMode.HOLD_SLIDE) {
+                                        delay(FlickDakutenGesturePhysics.HOLD_SLIDE_ACTIVATE_MS)
+                                        isHoldSlide = true
+                                        holdAnchor = lastPos
+                                        curMod = KanaVoicingModifier.NONE
+                                        postTracker.reset()
+                                        holdSlideActive = true
+                                        activeModifier = KanaVoicingModifier.NONE
+                                        triggerSource = "ホールド完了（→濁 / ↑半 / ←小 へスライド）"
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else {
+                                        delay(FlickDakutenGesturePhysics.LONG_PRESS_DAKUTEN_MS)
+                                        if (curMod == KanaVoicingModifier.NONE) {
+                                            curMod = KanaVoicingModifier.DAKUTEN
+                                            activeModifier = curMod
+                                            triggerSource = "長押し（1段階目）"
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (!s.experimentalUnifiedModifierAiJudgeEnabled &&
+                                                FlickAndRomajiTables.hasSecondaryKanaModifier(baseCh, f)
+                                            ) {
+                                                delay(FlickDakutenGesturePhysics.LONG_PRESS_HANDAKUTEN_STAGE2_MS)
+                                                if (curMod == KanaVoicingModifier.DAKUTEN) {
+                                                    curMod = KanaVoicingModifier.HANDAKUTEN
+                                                    activeModifier = curMod
+                                                    triggerSource = "長押し（2段階目）"
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            scheduleLp(FlickDirection.CENTER)
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    val s = latestSettings
+                                    val f = s.experimentalKanaModifierFilter()
+                                    val curPostMode = s.experimentalPostFlickDakutenMode
+                                    val curLpMode = s.effectiveLongPressDakutenMode()
+                                    val threshold = s.flickSensitivityDp
+
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        cancelLp()
+                                        val skipLiftoff = isHoldSlide || postTracker.isLocked || curMod != KanaVoicingModifier.NONE
+                                        val (effX, effY) = if (!skipLiftoff && s.liftoffDriftFilterEnabled) {
+                                            TouchFlickPhysics.filterLiftoffPoint(
+                                                downX = startPos.x,
+                                                downY = startPos.y,
+                                                downTimeMs = downTimeMs,
+                                                upX = change.position.x,
+                                                upY = change.position.y,
+                                                upTimeMs = change.uptimeMillis,
+                                                recentSamples = samples,
+                                                baseThresholdDp = threshold,
+                                                density = density.density
+                                            )
+                                        } else {
+                                            change.position.x to change.position.y
+                                        }
+                                        val dx = effX - startPos.x
+                                        val dy = effY - startPos.y
+                                        if (isHoldSlide) {
+                                            val baseCh = grp.charFor(curDir)
+                                            curMod = FlickDakutenGesturePhysics.evaluateHoldSlideModifier(
+                                                dxPx = effX - holdAnchor.x,
+                                                dyPx = effY - holdAnchor.y,
+                                                current = curMod,
+                                                baseChar = baseCh,
+                                                filter = f,
+                                                density = density.density
+                                            )
+                                        } else if (curPostMode != PostFlickDakutenMode.OFF && postTracker.isLocked) {
+                                            val res = postTracker.update(
+                                                mode = curPostMode,
+                                                rotDxPx = dx,
+                                                rotDyPx = dy,
+                                                density = density.density,
+                                                baseThresholdDp = threshold
+                                            )
+                                            if (res.unlockedToCenter) {
+                                                curDir = FlickDirection.CENTER
+                                                curMod = KanaVoicingModifier.NONE
+                                            } else if (res.voicingChanged) {
+                                                curMod = if (s.experimentalUnifiedModifierAiJudgeEnabled && res.voicing != KanaVoicingModifier.NONE) {
+                                                    KanaVoicingModifier.DAKUTEN
+                                                } else {
+                                                    res.voicing
+                                                }
+                                            }
+                                        } else {
+                                            val finalDir = TouchFlickPhysics.evaluateFlickDirection(
+                                                dxPx = dx,
+                                                dyPx = dy,
+                                                elapsedMs = (change.uptimeMillis - downTimeMs).coerceAtLeast(1L),
+                                                currentDirection = curDir,
+                                                baseThresholdDp = threshold,
+                                                density = density.density,
+                                                groupIndex = grpIdx
+                                            )
+                                            if (finalDir != curDir) {
+                                                curDir = finalDir
+                                                curMod = KanaVoicingModifier.NONE
+                                            }
+                                        }
+                                        val baseCh = grp.charFor(curDir)
+                                        val finalOut = resolveDisplayChar(baseCh, curMod, isHoldSlide, s)
+                                        val kind = modifierKindLabel(baseCh, curMod, isHoldSlide, s)
+                                        lastConfirmedChar = finalOut
+                                        lastConfirmedDetail = "確定：$finalOut（$kind・${directionName(curDir)}）"
+                                        if (curMod == KanaVoicingModifier.NONE) {
+                                            triggerSource = if (curDir == FlickDirection.CENTER) "タップ確定" else "通常フリック確定"
+                                        }
+                                        recentChars = (recentChars + finalOut).takeLast(10)
+                                        isTouching = false
+                                        holdSlideActive = false
+                                        activeDirection = curDir
+                                        activeModifier = curMod
+                                        downPos = null
+                                        currentPos = null
+                                        trailPoints = emptyList()
+                                        break
+                                    } else {
+                                        change.consume()
+                                        val pos = change.position
+                                        lastPos = pos
+                                        currentPos = pos
+                                        if (samples.size >= 8) samples.removeAt(0)
+                                        samples.add(TouchSample(pos.x, pos.y, change.uptimeMillis))
+                                        if (trailPoints.isEmpty() ||
+                                            hypot((pos.x - trailPoints.last().x).toDouble(), (pos.y - trailPoints.last().y).toDouble()) >= 4.0
+                                        ) {
+                                            trailPoints = (trailPoints + pos).takeLast(64)
+                                        }
+                                        val dx = pos.x - startPos.x
+                                        val dy = pos.y - startPos.y
+
+                                        if (isHoldSlide) {
+                                            val baseCh = grp.charFor(curDir)
+                                            val nextMod = FlickDakutenGesturePhysics.evaluateHoldSlideModifier(
+                                                dxPx = pos.x - holdAnchor.x,
+                                                dyPx = pos.y - holdAnchor.y,
+                                                current = curMod,
+                                                baseChar = baseCh,
+                                                filter = f,
+                                                density = density.density
+                                            )
+                                            if (nextMod != curMod) {
+                                                curMod = nextMod
+                                                activeModifier = nextMod
+                                                triggerSource = when (nextMod) {
+                                                    KanaVoicingModifier.DAKUTEN -> "ホールド→右スライド（濁音）"
+                                                    KanaVoicingModifier.HANDAKUTEN -> "ホールド→上スライド（半濁音）"
+                                                    KanaVoicingModifier.SMALL_KANA -> "ホールド→左スライド（小文字）"
+                                                    KanaVoicingModifier.NONE -> "ホールド中（中央＝元の文字）"
+                                                }
+                                                haptic.performHapticFeedback(
+                                                    if (nextMod == KanaVoicingModifier.HANDAKUTEN) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove
+                                                )
+                                            }
+                                        } else if (curPostMode != PostFlickDakutenMode.OFF && postTracker.isLocked) {
+                                            val res = postTracker.update(
+                                                mode = curPostMode,
+                                                rotDxPx = dx,
+                                                rotDyPx = dy,
+                                                density = density.density,
+                                                baseThresholdDp = threshold
+                                            )
+                                            if (res.unlockedToCenter) {
+                                                curDir = FlickDirection.CENTER
+                                                curMod = KanaVoicingModifier.NONE
+                                                activeDirection = curDir
+                                                activeModifier = curMod
+                                                settlePos = pos
+                                                triggerSource = "中央へ戻して解除"
+                                                scheduleLp(curDir)
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (res.voicingChanged) {
+                                                val eff = if (s.experimentalUnifiedModifierAiJudgeEnabled && res.voicing != KanaVoicingModifier.NONE) {
+                                                    KanaVoicingModifier.DAKUTEN
+                                                } else {
+                                                    res.voicing
+                                                }
+                                                val baseCh = grp.charFor(curDir)
+                                                val prevDisp = resolveDisplayChar(baseCh, curMod, false, s)
+                                                val nextDisp = resolveDisplayChar(baseCh, eff, false, s)
+                                                curMod = eff
+                                                activeModifier = eff
+                                                if (eff != KanaVoicingModifier.NONE) {
+                                                    cancelLp()
+                                                    triggerSource = when (curPostMode) {
+                                                        PostFlickDakutenMode.CIRCULAR_TURN -> "指回し発動"
+                                                        PostFlickDakutenMode.PERPENDICULAR_SLIDE -> if (eff == KanaVoicingModifier.HANDAKUTEN) "往復スライド（2往復）" else "往復スライド（1往復）"
+                                                        PostFlickDakutenMode.DEEP_FLICK -> if (eff == KanaVoicingModifier.HANDAKUTEN) "2段階フリック（奥）" else "2段階フリック（1段階）"
+                                                        PostFlickDakutenMode.RETURN_FLICK -> if (eff == KanaVoicingModifier.HANDAKUTEN) "フリック戻し（2回目）" else "フリック戻し（1回目）"
+                                                        PostFlickDakutenMode.OFF -> "発動"
+                                                    }
+                                                } else {
+                                                    settlePos = pos
+                                                    triggerSource = "フリック中（${directionName(curDir)}）"
+                                                    scheduleLp(curDir)
+                                                }
+                                                if (nextDisp != prevDisp) {
+                                                    val strong = !s.experimentalUnifiedModifierAiJudgeEnabled &&
+                                                        eff == KanaVoicingModifier.HANDAKUTEN &&
+                                                        FlickAndRomajiTables.hasSecondaryKanaModifier(baseCh, f)
+                                                    haptic.performHapticFeedback(if (strong) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
+                                                }
+                                            } else if (curLpMode != LongPressDakutenMode.OFF && curMod == KanaVoicingModifier.NONE) {
+                                                val drift = hypot((pos.x - settlePos.x).toDouble(), (pos.y - settlePos.y).toDouble()).toFloat()
+                                                if (drift > FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP * density.density) {
+                                                    settlePos = pos
+                                                    scheduleLp(curDir)
+                                                }
+                                            }
+                                        } else {
+                                            val nextDir = TouchFlickPhysics.evaluateFlickDirection(
+                                                dxPx = dx,
+                                                dyPx = dy,
+                                                elapsedMs = (change.uptimeMillis - downTimeMs).coerceAtLeast(1L),
+                                                currentDirection = curDir,
+                                                baseThresholdDp = threshold,
+                                                density = density.density,
+                                                groupIndex = grpIdx
+                                            )
+                                            if (nextDir != curDir) {
+                                                curDir = nextDir
+                                                curMod = KanaVoicingModifier.NONE
+                                                activeDirection = curDir
+                                                activeModifier = curMod
+                                                settlePos = pos
+                                                val targetCh = grp.charFor(nextDir)
+                                                if (nextDir != FlickDirection.CENTER &&
+                                                    curPostMode != PostFlickDakutenMode.OFF &&
+                                                    FlickAndRomajiTables.hasPrimaryKanaModifier(targetCh, f)
+                                                ) {
+                                                    postTracker.lock(nextDir, dx, dy)
+                                                    triggerSource = "フリック固定（${directionName(nextDir)}）"
+                                                } else {
+                                                    postTracker.reset()
+                                                    triggerSource = if (nextDir == FlickDirection.CENTER) "タップ範囲" else "通常フリック（${directionName(nextDir)}）"
+                                                }
+                                                scheduleLp(curDir)
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (curLpMode != LongPressDakutenMode.OFF && curMod == KanaVoicingModifier.NONE) {
+                                                val drift = hypot((pos.x - settlePos.x).toDouble(), (pos.y - settlePos.y).toDouble()).toFloat()
+                                                if (drift > FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP * density.density) {
+                                                    settlePos = pos
+                                                    scheduleLp(curDir)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                cancelLp()
+                                isTouching = false
+                                holdSlideActive = false
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                // Surrounding petal direction labels for the selected key
+                if (group.up.isNotEmpty()) {
+                    FlickDirectionGuideChip(
+                        label = "↑ ${group.up}",
+                        active = isTouching && activeDirection == FlickDirection.UP,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                    )
+                }
+                if (group.down.isNotEmpty()) {
+                    FlickDirectionGuideChip(
+                        label = "↓ ${group.down}",
+                        active = isTouching && activeDirection == FlickDirection.DOWN,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+                    )
+                }
+                if (group.left.isNotEmpty()) {
+                    FlickDirectionGuideChip(
+                        label = "← ${group.left}",
+                        active = isTouching && activeDirection == FlickDirection.LEFT,
+                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp)
+                    )
+                }
+                if (group.right.isNotEmpty()) {
+                    FlickDirectionGuideChip(
+                        label = "${group.right} →",
+                        active = isTouching && activeDirection == FlickDirection.RIGHT,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp)
+                    )
+                }
+
+                // Real-sized 12-key virtual button
+                Surface(
+                    modifier = Modifier.size(width = 78.dp, height = 58.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isTouching) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    shadowElevation = if (isTouching) 1.dp else 3.dp,
+                    border = BorderStroke(
+                        width = if (isTouching) 1.5.dp else 1.dp,
+                        color = if (isTouching) primaryColor else outlineColor.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (group.up.isNotEmpty()) {
+                            Text(
+                                text = group.up,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                color = if (isTouching && activeDirection == FlickDirection.UP) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp)
+                            )
+                        }
+                        if (group.down.isNotEmpty()) {
+                            Text(
+                                text = group.down,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                color = if (isTouching && activeDirection == FlickDirection.DOWN) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                            )
+                        }
+                        if (group.left.isNotEmpty()) {
+                            Text(
+                                text = group.left,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                color = if (isTouching && activeDirection == FlickDirection.LEFT) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.CenterStart).padding(start = 7.dp)
+                            )
+                        }
+                        if (group.right.isNotEmpty()) {
+                            Text(
+                                text = group.right,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                color = if (isTouching && activeDirection == FlickDirection.RIGHT) primaryColor else onSurfaceVariantColor.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 7.dp)
+                            )
+                        }
+                        val centerKeyText = if (isTouching) liveDisplayChar else group.center
+                        Text(
+                            text = centerKeyText,
+                            fontSize = if (centerKeyText.length > 1) 14.sp else 20.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isTouching && (activeModifier != KanaVoicingModifier.NONE || activeDirection != FlickDirection.CENTER)) {
+                                primaryColor
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                }
+
+                // Live touch trail & threshold visualization
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val start = downPos
+                    val cur = currentPos
+                    if (isTouching && start != null && cur != null) {
+                        val baseRadPx = settings.flickSensitivityDp * density.density
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.28f),
+                            radius = baseRadPx,
+                            center = start,
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                            )
+                        )
+                        if (postMode == PostFlickDakutenMode.DEEP_FLICK) {
+                            val deep1Px = (settings.flickSensitivityDp + FlickDakutenGesturePhysics.DEEP_FLICK_STAGE1_EXTRA_DP)
+                                .coerceIn(38f, 62f) * density.density
+                            drawCircle(
+                                color = tertiaryColor.copy(alpha = 0.25f),
+                                radius = deep1Px,
+                                center = start,
+                                style = Stroke(
+                                    width = 1.2.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                                )
+                            )
+                        }
+                        if (trailPoints.size >= 2) {
+                            val path = Path().apply {
+                                moveTo(trailPoints.first().x, trailPoints.first().y)
+                                for (idx in 1 until trailPoints.size) {
+                                    lineTo(trailPoints[idx].x, trailPoints[idx].y)
+                                }
+                            }
+                            drawPath(
+                                path = path,
+                                color = if (activeModifier != KanaVoicingModifier.NONE) primaryColor.copy(alpha = 0.78f) else edgeBarColor.copy(alpha = 0.65f),
+                                style = Stroke(
+                                    width = 3.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.6f),
+                            radius = 4.dp.toPx(),
+                            center = start
+                        )
+                        drawCircle(
+                            color = if (activeModifier != KanaVoicingModifier.NONE) primaryColor else edgeBarColor,
+                            radius = 6.dp.toPx(),
+                            center = cur
+                        )
+                    }
+                }
+
+                // Hold-to-slide directional cross preview badge while active
+                if (isTouching && holdSlideActive) {
+                    val dCh = FlickAndRomajiTables.toDakuten(liveBaseChar, filter)
+                    val hCh = FlickAndRomajiTables.toHandakuten(liveBaseChar)
+                    val sCh = FlickAndRomajiTables.toSmallKana(liveBaseChar, filter)
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.5.dp, tertiaryColor)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (sCh != null) {
+                                FlickDirectionGuideChip(
+                                    label = "←小 $sCh",
+                                    active = activeModifier == KanaVoicingModifier.SMALL_KANA
+                                )
+                            }
+                            if (hCh != null) {
+                                FlickDirectionGuideChip(
+                                    label = "↑半 $hCh",
+                                    active = activeModifier == KanaVoicingModifier.HANDAKUTEN
+                                )
+                            }
+                            FlickDirectionGuideChip(
+                                label = liveBaseChar,
+                                active = activeModifier == KanaVoicingModifier.NONE
+                            )
+                            if (dCh != null) {
+                                FlickDirectionGuideChip(
+                                    label = "→濁 $dCh",
+                                    active = activeModifier == KanaVoicingModifier.DAKUTEN
+                                )
+                            }
+                        }
+                    }
+                } else if (isTouching && activeModifier != KanaVoicingModifier.NONE) {
+                    // Prominent accented floating pill preview matching actual keyboard behavior
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = primaryColor,
+                        shadowElevation = 4.dp
+                    ) {
+                        Text(
+                            text = liveDisplayChar,
+                            fontSize = if (liveDisplayChar.length > 1) 16.sp else 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = onPrimaryColor,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            // Recent confirmed output history
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (recentChars.isEmpty()) {
+                        if (unifiedAi) {
+                            "AI自動判断 ON：ば/ぱ・っ/づ は入力後に AI が文脈から確定します"
+                        } else {
+                            "キーを押したまま回す・往復・深く伸ばす・戻す・長押し等を試せます"
+                        }
+                    } else {
+                        "テスト履歴：${recentChars.joinToString(" ")}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onSurfaceVariantColor,
+                    modifier = Modifier.weight(1f)
+                )
+                if (recentChars.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            recentChars = emptyList()
+                            lastConfirmedChar = null
+                            lastConfirmedDetail = "仮想キーを触って各ジェスチャーの判定を試せます"
+                            triggerSource = "待機中"
+                        }
+                    ) {
+                        Text("クリア", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
     }
 }
