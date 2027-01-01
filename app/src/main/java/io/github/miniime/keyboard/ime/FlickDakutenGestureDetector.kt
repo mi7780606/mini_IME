@@ -2,7 +2,9 @@ package io.github.miniime.keyboard.ime
 
 import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.TouchCalibrationStore
+import io.github.miniime.keyboard.engine.FlickAndRomajiTables
 import io.github.miniime.keyboard.engine.FlickDirection
+import io.github.miniime.keyboard.engine.KanaModifierFilter
 import io.github.miniime.keyboard.engine.KanaVoicingModifier
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -25,6 +27,51 @@ object FlickDakutenGesturePhysics {
     const val LONG_PRESS_DAKUTEN_MS = 320L
     const val LONG_PRESS_HANDAKUTEN_STAGE2_MS = 340L
     const val LONG_PRESS_STILL_TOLERANCE_DP = 10f
+
+    // Hold-then-slide directional modifier (Right=濁音, Up=半濁音, Left=小文字)
+    const val HOLD_SLIDE_ACTIVATE_MS = 260L
+    const val HOLD_SLIDE_ENTER_DP = 16f
+    const val HOLD_SLIDE_EXIT_DP = 8f
+
+    /**
+     * Evaluates directional modifier choice after hold-to-slide activates on [baseChar]:
+     * - RIGHT (+X): 濁音 ([KanaVoicingModifier.DAKUTEN]) if available
+     * - UP    (-Y): 半濁音 ([KanaVoicingModifier.HANDAKUTEN]) if available
+     * - LEFT  (-X): 小文字 ([KanaVoicingModifier.SMALL_KANA]) if available
+     * - DOWN  (+Y) or returning inside exit radius: base char ([KanaVoicingModifier.NONE])
+     */
+    fun evaluateHoldSlideModifier(
+        dxPx: Float,
+        dyPx: Float,
+        current: KanaVoicingModifier,
+        baseChar: String,
+        filter: KanaModifierFilter,
+        density: Float
+    ): KanaVoicingModifier {
+        val safeDensity = density.coerceAtLeast(1f)
+        val dxDp = dxPx / safeDensity
+        val dyDp = dyPx / safeDensity
+        val distDp = hypot(dxDp.toDouble(), dyDp.toDouble()).toFloat()
+        if (distDp < HOLD_SLIDE_EXIT_DP) {
+            return KanaVoicingModifier.NONE
+        }
+        if (distDp < HOLD_SLIDE_ENTER_DP) {
+            return current
+        }
+        return if (abs(dxDp) >= abs(dyDp)) {
+            if (dxDp > 0f) {
+                if (FlickAndRomajiTables.hasDakuten(baseChar, filter)) KanaVoicingModifier.DAKUTEN else KanaVoicingModifier.NONE
+            } else {
+                if (FlickAndRomajiTables.hasSmallKana(baseChar, filter)) KanaVoicingModifier.SMALL_KANA else KanaVoicingModifier.NONE
+            }
+        } else {
+            if (dyDp < 0f) {
+                if (FlickAndRomajiTables.hasHandakuten(baseChar)) KanaVoicingModifier.HANDAKUTEN else KanaVoicingModifier.NONE
+            } else {
+                KanaVoicingModifier.NONE
+            }
+        }
+    }
 
     const val CIRCULAR_MIN_RADIUS_DP = 12f
     const val CIRCULAR_ENTER_ANGLE_DEG = 46f

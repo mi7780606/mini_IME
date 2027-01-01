@@ -3,7 +3,8 @@ package io.github.miniime.keyboard.engine
 enum class KanaVoicingModifier {
     NONE,
     DAKUTEN,
-    HANDAKUTEN
+    HANDAKUTEN,
+    SMALL_KANA
 }
 
 data class KanaModifierFilter(
@@ -195,6 +196,54 @@ object FlickAndRomajiTables {
         KanaVoicingModifier.NONE -> baseChar
         KanaVoicingModifier.DAKUTEN -> toDakuten(baseChar, filter) ?: toSmallKana(baseChar, filter) ?: baseChar
         KanaVoicingModifier.HANDAKUTEN -> toHandakuten(baseChar) ?: toSmallKana(baseChar, filter) ?: toDakuten(baseChar, filter) ?: baseChar
+        KanaVoicingModifier.SMALL_KANA -> toSmallKana(baseChar, filter) ?: baseChar
+    }
+
+    /**
+     * Returns `(defaultChar, alternativeChar)` when [baseChar] has TWO enabled modified forms
+     * under [filter] (は行 -> ば/ぱ, つ -> っ/づ, う -> ぅ/ゔ) for unified AI auto-judgment mode,
+     * or `null` when only 0 or 1 modified form exists.
+     */
+    fun unifiedAmbiguousPair(
+        baseChar: String,
+        filter: KanaModifierFilter = KanaModifierFilter.ALL
+    ): Pair<Char, Char>? {
+        val d = toDakuten(baseChar, filter)?.firstOrNull()
+        val h = toHandakuten(baseChar)?.firstOrNull()
+        val s = toSmallKana(baseChar, filter)?.firstOrNull()
+        return when {
+            d != null && h != null -> d to h         // は行: ば / ぱ
+            d != null && s != null -> s to d         // つ: っ / づ (っ is ~98% default), う: ぅ / ゔ
+            else -> null
+        }
+    }
+
+    /**
+     * Default initial character emitted into the preedit in unified AI auto-judgment mode.
+     */
+    fun unifiedDefaultChar(
+        baseChar: String,
+        filter: KanaModifierFilter = KanaModifierFilter.ALL
+    ): String {
+        val pair = unifiedAmbiguousPair(baseChar, filter)
+        if (pair != null) return pair.first.toString()
+        return applyVoicing(baseChar, KanaVoicingModifier.DAKUTEN, filter)
+    }
+
+    /**
+     * Compact preview label shown on the key/pill in unified AI auto-judgment mode
+     * (e.g. `"ば/ぱ"`, `"っ/づ"`, `"ぅ/ゔ"` for ambiguous chars, or `"が"`, `"ゃ"` when unambiguous).
+     */
+    fun unifiedPreviewLabel(
+        baseChar: String,
+        filter: KanaModifierFilter = KanaModifierFilter.ALL
+    ): String {
+        val pair = unifiedAmbiguousPair(baseChar, filter)
+        return if (pair != null) {
+            "${pair.first}/${pair.second}"
+        } else {
+            applyVoicing(baseChar, KanaVoicingModifier.DAKUTEN, filter)
+        }
     }
 
     fun hiraganaToKatakana(input: String): String = buildString(input.length) {

@@ -21,6 +21,7 @@ import android.view.View
 import androidx.core.content.ContextCompat
 import io.github.miniime.keyboard.data.FlickIndicatorStyle
 import io.github.miniime.keyboard.data.ImeSettings
+import io.github.miniime.keyboard.data.LongPressDakutenMode
 import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.TouchCalibrationProfile
 import io.github.miniime.keyboard.engine.FlickAndRomajiTables
@@ -61,7 +62,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
         val rawDxDp: Float? = null,
         val rawDyDp: Float? = null,
         val flickAngleErrorDeg: Float? = null,
-        val voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE
+        val voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE,
+        val unifiedAmbiguous: Boolean = false
     )
 
     interface Listener {
@@ -181,6 +183,9 @@ class KeyboardCanvasView(context: Context) : View(context) {
         var voicingModifier: KanaVoicingModifier = KanaVoicingModifier.NONE,
         var longPressSettleX: Float = downX,
         var longPressSettleY: Float = downY,
+        var holdSlideActive: Boolean = false,
+        var holdSlideAnchorX: Float = downX,
+        var holdSlideAnchorY: Float = downY,
         val postFlickTracker: PostFlickDakutenTracker = PostFlickDakutenTracker()
     )
 
@@ -195,24 +200,42 @@ class KeyboardCanvasView(context: Context) : View(context) {
         override fun run() {
             val ptr = activePointers[dakutenLongPressPointerId] ?: return
             val action = ptr.key.action as? KeyAction.Flick12Key ?: return
-            if (!settings.experimentalLongPressDakutenEnabled) return
+            val lpMode = settings.effectiveLongPressDakutenMode()
+            if (lpMode == LongPressDakutenMode.OFF) return
             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(action.groupIndex) ?: return
             val baseChar = group.charFor(ptr.flickDirection)
             val filter = settings.experimentalKanaModifierFilter()
+            if (lpMode == LongPressDakutenMode.HOLD_SLIDE) {
+                if (!ptr.holdSlideActive && FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, filter)) {
+                    ptr.holdSlideActive = true
+                    ptr.holdSlideAnchorX = ptr.lastX
+                    ptr.holdSlideAnchorY = ptr.lastY
+                    ptr.voicingModifier = KanaVoicingModifier.NONE
+                    ptr.postFlickTracker.reset()
+                    listener?.onHapticFeedback(false)
+                    invalidate()
+                }
+                return
+            }
             when (dakutenLongPressTargetStage) {
                 1 -> {
                     if (ptr.voicingModifier == KanaVoicingModifier.NONE && FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, filter)) {
                         ptr.voicingModifier = KanaVoicingModifier.DAKUTEN
                         listener?.onHapticFeedback(false)
                         invalidate()
-                        if (FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)) {
+                        if (!settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                            FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
+                        ) {
                             dakutenLongPressTargetStage = 2
                             handler.postDelayed(this, FlickDakutenGesturePhysics.LONG_PRESS_HANDAKUTEN_STAGE2_MS)
                         }
                     }
                 }
                 2 -> {
-                    if (ptr.voicingModifier == KanaVoicingModifier.DAKUTEN && FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)) {
+                    if (!settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                        ptr.voicingModifier == KanaVoicingModifier.DAKUTEN &&
+                        FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
+                    ) {
                         ptr.voicingModifier = KanaVoicingModifier.HANDAKUTEN
                         listener?.onHapticFeedback(true)
                         invalidate()
@@ -592,7 +615,12 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         val displayLabel = if (isCenterVoicedPreview) {
                             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull((key.action as KeyAction.Flick12Key).groupIndex)
                             val base = group?.charFor(FlickDirection.CENTER) ?: key.label
-                            FlickAndRomajiTables.applyVoicing(base, pressingPtr!!.voicingModifier, settings.experimentalKanaModifierFilter())
+                            val filter = settings.experimentalKanaModifierFilter()
+                            if (settings.experimentalUnifiedModifierAiJudgeEnabled && !pressingPtr!!.holdSlideActive) {
+                                FlickAndRomajiTables.unifiedPreviewLabel(base, filter)
+                            } else {
+                                FlickAndRomajiTables.applyVoicing(base, pressingPtr!!.voicingModifier, filter)
+                            }
                         } else {
                             key.label
                         }
@@ -676,24 +704,42 @@ class KeyboardCanvasView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // Pure GPU flick popup / char popup (for the latest active pointer)
+        // Pure GPU flick popup / char popup / hold-slide cross overlay (for the latest active pointer)
         if (latestPtr != null && !latestPtr.isTrackpadActive && !latestPtr.isBackspaceSwipeActive) {
             val showFlowerPopup = settings.flickIndicatorStyle == FlickIndicatorStyle.FLOWER_POPUP ||
                 settings.flickIndicatorStyle == FlickIndicatorStyle.EDGE_BAR_AND_POPUP
             val pressedAction = latestPtr.key.action
-            if (pressedAction is KeyAction.Flick12Key && showFlowerPopup) {
+            if (pressedAction is KeyAction.Flick12Key && latestPtr.holdSlideActive) {
+                val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(pressedAction.groupIndex)
+                val baseChar = group?.charFor(latestPtr.flickDirection).orEmpty()
+                if (baseChar.isNotEmpty()) {
+                    drawHoldSlideOverlay(
+                        canvas = canvas,
+                        baseChar = baseChar,
+                        anchor = latestPtr.keyRect,
+                        activeModifier = latestPtr.voicingModifier,
+                        t = t
+                    )
+                }
+            } else if (pressedAction is KeyAction.Flick12Key && showFlowerPopup) {
                 drawFlickPopup(
                     canvas = canvas,
                     groupIndex = pressedAction.groupIndex,
                     anchor = latestPtr.keyRect,
                     activeFlickDir = latestPtr.flickDirection,
                     voicingModifier = latestPtr.voicingModifier,
+                    unifiedAiPreview = settings.experimentalUnifiedModifierAiJudgeEnabled && !latestPtr.holdSlideActive,
                     t = t
                 )
             } else if (pressedAction is KeyAction.Flick12Key && latestPtr.voicingModifier != KanaVoicingModifier.NONE) {
                 val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(pressedAction.groupIndex)
                 val baseChar = group?.charFor(latestPtr.flickDirection).orEmpty()
-                val voicedChar = FlickAndRomajiTables.applyVoicing(baseChar, latestPtr.voicingModifier, settings.experimentalKanaModifierFilter())
+                val filter = settings.experimentalKanaModifierFilter()
+                val voicedChar = if (settings.experimentalUnifiedModifierAiJudgeEnabled && !latestPtr.holdSlideActive) {
+                    FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                } else {
+                    FlickAndRomajiTables.applyVoicing(baseChar, latestPtr.voicingModifier, filter)
+                }
                 if (voicedChar.isNotEmpty()) {
                     drawVoicingPreviewPill(canvas, voicedChar, latestPtr.keyRect, t)
                 }
@@ -850,6 +896,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
         anchor: RectF,
         activeFlickDir: FlickDirection,
         voicingModifier: KanaVoicingModifier,
+        unifiedAiPreview: Boolean = false,
         t: ResolvedTheme
     ) {
         val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
@@ -866,14 +913,18 @@ class KeyboardCanvasView(context: Context) : View(context) {
 
         popupFillPaint.color = t.popupBg
         popupAccentPaint.color = t.accentKeyBg
-        popupTextPaint.textSize = dp(19f)
 
         fun drawPetal(dir: FlickDirection, px: Float, py: Float) {
             val rawCh = group.charFor(dir)
             if (rawCh.isEmpty()) return
             val isSelected = dir == activeFlickDir
+            val filter = settings.experimentalKanaModifierFilter()
             val ch = if (isSelected && voicingModifier != KanaVoicingModifier.NONE) {
-                FlickAndRomajiTables.applyVoicing(rawCh, voicingModifier, settings.experimentalKanaModifierFilter())
+                if (unifiedAiPreview) {
+                    FlickAndRomajiTables.unifiedPreviewLabel(rawCh, filter)
+                } else {
+                    FlickAndRomajiTables.applyVoicing(rawCh, voicingModifier, filter)
+                }
             } else {
                 rawCh
             }
@@ -882,6 +933,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
             popupShadowRectF.set(popupRectF.left, popupRectF.top + shadowOffset, popupRectF.right, popupRectF.bottom + shadowOffset)
             canvas.drawRoundRect(popupShadowRectF, radius, radius, popupShadowPaint)
             canvas.drawRoundRect(popupRectF, radius, radius, if (isSelected) popupAccentPaint else popupFillPaint)
+            popupTextPaint.textSize = if (ch.length > 1) dp(13.5f) else dp(19f)
             popupTextPaint.color = if (isSelected) t.accentKeyText else t.popupText
             val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f
             canvas.drawText(ch, popupRectF.centerX(), textY, popupTextPaint)
@@ -894,13 +946,71 @@ class KeyboardCanvasView(context: Context) : View(context) {
         drawPetal(FlickDirection.DOWN, cx, cy + cell)
     }
 
+    private fun drawHoldSlideOverlay(
+        canvas: Canvas,
+        baseChar: String,
+        anchor: RectF,
+        activeModifier: KanaVoicingModifier,
+        t: ResolvedTheme
+    ) {
+        val filter = settings.experimentalKanaModifierFilter()
+        val dakutenChar = FlickAndRomajiTables.toDakuten(baseChar, filter)
+        val handakutenChar = FlickAndRomajiTables.toHandakuten(baseChar)
+        val smallChar = FlickAndRomajiTables.toSmallKana(baseChar, filter)
+
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val cell = dp(if (isLandscape) 34f else 42f)
+        val minCx = cell * 1.6f
+        val maxCx = width - cell * 1.6f
+        val cx = if (maxCx >= minCx) anchor.centerX().coerceIn(minCx, maxCx) else width / 2f
+        val minCy = (-this.top.toFloat() + dp(4f) + cell * 1.5f).coerceAtMost(cell * 1.6f)
+        val maxCy = height - cell * 1.1f
+        val cy = if (maxCy >= minCy) (anchor.top - cell * 0.45f).coerceIn(minCy, maxCy) else height / 2f
+        val radius = dp(10f)
+        val shadowOffset = dp(2f)
+
+        popupFillPaint.color = t.popupBg
+        popupAccentPaint.color = t.accentKeyBg
+
+        fun drawCell(mod: KanaVoicingModifier, ch: String, hint: String?, px: Float, py: Float) {
+            val isSelected = activeModifier == mod
+            val pad = dp(1.5f)
+            popupRectF.set(px - cell / 2f + pad, py - cell / 2f + pad, px + cell / 2f - pad, py + cell / 2f - pad)
+            popupShadowRectF.set(popupRectF.left, popupRectF.top + shadowOffset, popupRectF.right, popupRectF.bottom + shadowOffset)
+            canvas.drawRoundRect(popupShadowRectF, radius, radius, popupShadowPaint)
+            canvas.drawRoundRect(popupRectF, radius, radius, if (isSelected) popupAccentPaint else popupFillPaint)
+            popupTextPaint.textSize = dp(19f)
+            popupTextPaint.color = if (isSelected) t.accentKeyText else t.popupText
+            val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f -
+                if (hint != null) dp(2.5f) else 0f
+            canvas.drawText(ch, popupRectF.centerX(), textY, popupTextPaint)
+            if (hint != null) {
+                subLabelPaint.textSize = dp(8.5f)
+                subLabelPaint.color = if (isSelected) ThemeResolver.applyAlpha(t.accentKeyText, 0.85f) else t.keyHintText
+                canvas.drawText(hint, popupRectF.centerX(), popupRectF.bottom - dp(3.5f), subLabelPaint)
+            }
+        }
+
+        drawCell(KanaVoicingModifier.NONE, baseChar, null, cx, cy)
+        if (dakutenChar != null) {
+            drawCell(KanaVoicingModifier.DAKUTEN, dakutenChar, "→濁", cx + cell, cy)
+        }
+        if (handakutenChar != null) {
+            drawCell(KanaVoicingModifier.HANDAKUTEN, handakutenChar, "↑半", cx, cy - cell)
+        }
+        if (smallChar != null) {
+            drawCell(KanaVoicingModifier.SMALL_KANA, smallChar, "←小", cx - cell, cy)
+        }
+    }
+
     private fun drawVoicingPreviewPill(
         canvas: Canvas,
         voicedChar: String,
         anchor: RectF,
         t: ResolvedTheme
     ) {
-        val boxW = dp(46f)
+        val isWide = voicedChar.length > 1
+        val boxW = dp(if (isWide) 68f else 46f)
         val boxH = dp(46f)
         val minCx = boxW / 2f + dp(4f)
         val maxCx = width - boxW / 2f - dp(4f)
@@ -914,7 +1024,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
         popupAccentPaint.color = t.accentKeyBg
         canvas.drawRoundRect(popupRectF, radius, radius, popupAccentPaint)
         popupTextPaint.color = t.accentKeyText
-        popupTextPaint.textSize = dp(23f)
+        popupTextPaint.textSize = dp(if (isWide) 17.5f else 23f)
         val textY = popupRectF.centerY() - (popupTextPaint.descent() + popupTextPaint.ascent()) / 2f
         canvas.drawText(voicedChar, popupRectF.centerX(), textY, popupTextPaint)
     }
@@ -1041,7 +1151,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
             val ptr = activePointers[pid] ?: continue
             val rawX = event.getX(i)
             val rawY = event.getY(i)
-            val skipLiftoffFilter = ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
+            val skipLiftoffFilter = ptr.holdSlideActive || ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
             val (evalX, evalY) = if (isLiftUp &&
                 pid == liftingPointerId &&
                 settings.liftoffDriftFilterEnabled &&
@@ -1092,6 +1202,25 @@ class KeyboardCanvasView(context: Context) : View(context) {
                     calibration = keyCal,
                     autoAngleEnabled = settings.autoFlickAngleCalibrationEnabled
                 )
+                val filter = settings.experimentalKanaModifierFilter()
+                val lpMode = settings.effectiveLongPressDakutenMode()
+                if (ptr.holdSlideActive) {
+                    val baseChar = group?.charFor(ptr.flickDirection).orEmpty()
+                    val nextMod = FlickDakutenGesturePhysics.evaluateHoldSlideModifier(
+                        dxPx = x - ptr.holdSlideAnchorX,
+                        dyPx = y - ptr.holdSlideAnchorY,
+                        current = ptr.voicingModifier,
+                        baseChar = baseChar,
+                        filter = filter,
+                        density = density
+                    )
+                    if (nextMod != ptr.voicingModifier) {
+                        ptr.voicingModifier = nextMod
+                        listener?.onHapticFeedback(nextMod == KanaVoicingModifier.HANDAKUTEN)
+                        invalidate()
+                    }
+                    return
+                }
                 val postFlickMode = settings.experimentalPostFlickDakutenMode
                 if (postFlickMode != PostFlickDakutenMode.OFF && ptr.postFlickTracker.isLocked) {
                     val (rotDx, rotDy) = TouchFlickPhysics.unrotateFlickVector(totalDx, totalDy, angleComp)
@@ -1111,12 +1240,26 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         listener?.onHapticFeedback(false)
                         invalidate()
                     } else if (res.voicingChanged) {
+                        val effectiveVoicing = if (settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                            res.voicing != KanaVoicingModifier.NONE
+                        ) {
+                            KanaVoicingModifier.DAKUTEN
+                        } else {
+                            res.voicing
+                        }
                         val baseChar = group?.charFor(ptr.flickDirection).orEmpty()
-                        val filter = settings.experimentalKanaModifierFilter()
-                        val prevDisplayed = FlickAndRomajiTables.applyVoicing(baseChar, ptr.voicingModifier, filter)
-                        val nextDisplayed = FlickAndRomajiTables.applyVoicing(baseChar, res.voicing, filter)
-                        ptr.voicingModifier = res.voicing
-                        if (res.voicing != KanaVoicingModifier.NONE) {
+                        val prevDisplayed = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                            if (ptr.voicingModifier == KanaVoicingModifier.NONE) baseChar else FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                        } else {
+                            FlickAndRomajiTables.applyVoicing(baseChar, ptr.voicingModifier, filter)
+                        }
+                        val nextDisplayed = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                            if (effectiveVoicing == KanaVoicingModifier.NONE) baseChar else FlickAndRomajiTables.unifiedPreviewLabel(baseChar, filter)
+                        } else {
+                            FlickAndRomajiTables.applyVoicing(baseChar, effectiveVoicing, filter)
+                        }
+                        ptr.voicingModifier = effectiveVoicing
+                        if (effectiveVoicing != KanaVoicingModifier.NONE) {
                             if (dakutenLongPressPointerId == ptr.pointerId) {
                                 cancelDakutenLongPressTimer()
                             }
@@ -1126,12 +1269,13 @@ class KeyboardCanvasView(context: Context) : View(context) {
                             scheduleDakutenLongPressIfApplicable(ptr)
                         }
                         if (nextDisplayed != prevDisplayed) {
-                            val isActualStage2 = res.voicing == KanaVoicingModifier.HANDAKUTEN &&
+                            val isActualStage2 = !settings.experimentalUnifiedModifierAiJudgeEnabled &&
+                                effectiveVoicing == KanaVoicingModifier.HANDAKUTEN &&
                                 FlickAndRomajiTables.hasSecondaryKanaModifier(baseChar, filter)
                             listener?.onHapticFeedback(isActualStage2)
                             invalidate()
                         }
-                    } else if (settings.experimentalLongPressDakutenEnabled && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                    } else if (lpMode != LongPressDakutenMode.OFF && ptr.voicingModifier == KanaVoicingModifier.NONE) {
                         val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
                         if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
                             ptr.longPressSettleX = x
@@ -1158,7 +1302,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         val targetChar = group?.charFor(newDir).orEmpty()
                         if (newDir != FlickDirection.CENTER &&
                             postFlickMode != PostFlickDakutenMode.OFF &&
-                            FlickAndRomajiTables.hasPrimaryKanaModifier(targetChar, settings.experimentalKanaModifierFilter())
+                            FlickAndRomajiTables.hasPrimaryKanaModifier(targetChar, filter)
                         ) {
                             val (rotDx, rotDy) = TouchFlickPhysics.unrotateFlickVector(totalDx, totalDy, angleComp)
                             ptr.postFlickTracker.lock(newDir, rotDx, rotDy)
@@ -1168,7 +1312,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
                         scheduleDakutenLongPressIfApplicable(ptr)
                         listener?.onHapticFeedback(false)
                         invalidate()
-                    } else if (settings.experimentalLongPressDakutenEnabled && ptr.voicingModifier == KanaVoicingModifier.NONE) {
+                    } else if (lpMode != LongPressDakutenMode.OFF && ptr.voicingModifier == KanaVoicingModifier.NONE) {
                         val driftPx = hypot((x - ptr.longPressSettleX).toDouble(), (y - ptr.longPressSettleY).toDouble()).toFloat()
                         if (driftPx > dp(FlickDakutenGesturePhysics.LONG_PRESS_STILL_TOLERANCE_DP)) {
                             ptr.longPressSettleX = x
@@ -1422,7 +1566,7 @@ class KeyboardCanvasView(context: Context) : View(context) {
         val (biasXdp, biasYdp) = TouchFlickPhysics.effective12KeyBiasDp(keyCal, settings.autoHitboxCalibrationEnabled)
         val dxPx = ptr.effectiveEndX - ptr.downX
         val dyPx = ptr.effectiveEndY - ptr.downY
-        val usedVoicingGesture = ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
+        val usedVoicingGesture = ptr.holdSlideActive || ptr.postFlickTracker.isLocked || ptr.voicingModifier != KanaVoicingModifier.NONE
         val probableKeys = if (!usedVoicingGesture && settings.spatialTypoCorrectionEnabled && grid.mode == KeyboardInputMode.JA_12KEY) {
             val neighbors = ArrayList<Pair<Int, SpatialKeyCandidate>>(11)
             for ((k, r) in keyRects) {
@@ -1455,12 +1599,18 @@ class KeyboardCanvasView(context: Context) : View(context) {
         } else {
             TouchFlickPhysics.computeFlickAngleErrorDeg(dxPx, dyPx, dir, safeDensity)
         }
+        val baseChar = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex)?.charFor(dir).orEmpty()
+        val isUnifiedAmbiguous = settings.experimentalUnifiedModifierAiJudgeEnabled &&
+            !ptr.holdSlideActive &&
+            ptr.voicingModifier != KanaVoicingModifier.NONE &&
+            FlickAndRomajiTables.unifiedAmbiguousPair(baseChar, settings.experimentalKanaModifierFilter()) != null
         return Flick12TouchMeta(
             probableKeys = probableKeys,
             rawDxDp = rawDxDp,
             rawDyDp = rawDyDp,
             flickAngleErrorDeg = flickErr,
-            voicingModifier = ptr.voicingModifier
+            voicingModifier = ptr.voicingModifier,
+            unifiedAmbiguous = isUnifiedAmbiguous
         )
     }
 
@@ -1553,7 +1703,8 @@ class KeyboardCanvasView(context: Context) : View(context) {
     }
 
     private fun scheduleDakutenLongPressIfApplicable(ptr: ActivePointer) {
-        if (!settings.experimentalLongPressDakutenEnabled) {
+        val lpMode = settings.effectiveLongPressDakutenMode()
+        if (lpMode == LongPressDakutenMode.OFF || ptr.holdSlideActive) {
             if (dakutenLongPressPointerId == ptr.pointerId) {
                 cancelDakutenLongPressTimer()
             }
@@ -1566,7 +1717,12 @@ class KeyboardCanvasView(context: Context) : View(context) {
         if (FlickAndRomajiTables.hasPrimaryKanaModifier(baseChar, settings.experimentalKanaModifierFilter())) {
             dakutenLongPressPointerId = ptr.pointerId
             dakutenLongPressTargetStage = 1
-            handler.postDelayed(dakutenLongPressRunnable, FlickDakutenGesturePhysics.LONG_PRESS_DAKUTEN_MS)
+            val delayMs = if (lpMode == LongPressDakutenMode.HOLD_SLIDE) {
+                FlickDakutenGesturePhysics.HOLD_SLIDE_ACTIVATE_MS
+            } else {
+                FlickDakutenGesturePhysics.LONG_PRESS_DAKUTEN_MS
+            }
+            handler.postDelayed(dakutenLongPressRunnable, delayMs)
         }
     }
 

@@ -4,6 +4,7 @@ import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.KeyTouchCalibration
 import io.github.miniime.keyboard.data.LearnedConversionEntity
+import io.github.miniime.keyboard.data.LongPressDakutenMode
 import io.github.miniime.keyboard.data.MiniImeBackupPayload
 import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.RecommendedAiModelCatalog
@@ -26,6 +27,7 @@ import io.github.miniime.keyboard.engine.ZenzaiPromptFormatter
 import io.github.miniime.keyboard.engine.ZenzaiStatus
 import io.github.miniime.keyboard.ime.BracketAndEmojiHelper
 import io.github.miniime.keyboard.ime.ConversionCycler
+import io.github.miniime.keyboard.ime.FlickDakutenGesturePhysics
 import io.github.miniime.keyboard.ime.InputConnectionController
 import io.github.miniime.keyboard.ime.JapaneseEnglishCandidateHelper
 import io.github.miniime.keyboard.ime.JapaneseNumberCandidateHelper
@@ -39,6 +41,7 @@ import io.github.miniime.keyboard.ime.ShiftState
 import io.github.miniime.keyboard.ime.SpatialKeyCandidate
 import io.github.miniime.keyboard.ime.TouchFlickPhysics
 import io.github.miniime.keyboard.ime.TouchSample
+import io.github.miniime.keyboard.ime.UnifiedKanaDisambiguator
 import io.github.miniime.keyboard.ime.view.CandidateAndToolbarStripView
 import io.github.miniime.keyboard.ime.view.ToolbarDropMode
 import io.github.miniime.keyboard.ime.view.ToolbarOrderHelper
@@ -2857,5 +2860,125 @@ class AuditFixesVerificationTest {
         tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(25f), px(0f), density, 23f)
         tracker.update(PostFlickDakutenMode.RETURN_FLICK, px(2f), px(0f), density, 23f)
         assertEquals(KanaVoicingModifier.HANDAKUTEN, tracker.voicing)
+    }
+
+    @Test
+    fun experimentalHoldSlideDirectionalModifierSelectsDakutenHandakutenAndSmallKana() {
+        val density = 3f
+        val px = { dp: Float -> dp * density }
+        val filter = ImeSettings().experimentalKanaModifierFilter()
+
+        // は row: Right = ば (DAKUTEN), Up = ぱ (HANDAKUTEN), Left = NONE (no small は), Center/Down = NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(20f), px(0f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.HANDAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(0f), px(-20f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "は", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(0f), px(20f), KanaVoicingModifier.DAKUTEN, "は", filter, density)
+        )
+
+        // つ: Right = づ (DAKUTEN), Left = っ (SMALL_KANA), Up = NONE
+        assertEquals(
+            KanaVoicingModifier.DAKUTEN,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(20f), px(0f), KanaVoicingModifier.NONE, "つ", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.SMALL_KANA,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "つ", filter, density)
+        )
+        assertEquals("っ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.SMALL_KANA, filter))
+        assertEquals("づ", FlickAndRomajiTables.applyVoicing("つ", KanaVoicingModifier.DAKUTEN, filter))
+
+        // あ: Left = ぁ (SMALL_KANA), Right = NONE; returning to center clears back to NONE
+        assertEquals(
+            KanaVoicingModifier.SMALL_KANA,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-20f), px(0f), KanaVoicingModifier.NONE, "あ", filter, density)
+        )
+        assertEquals(
+            KanaVoicingModifier.NONE,
+            FlickDakutenGesturePhysics.evaluateHoldSlideModifier(px(-3f), px(0f), KanaVoicingModifier.SMALL_KANA, "あ", filter, density)
+        )
+        assertEquals("ぁ", FlickAndRomajiTables.applyVoicing("あ", KanaVoicingModifier.SMALL_KANA, filter))
+
+        // Legacy boolean backward compatibility: experimentalLongPressDakutenEnabled=true maps to AUTO_CYCLE
+        assertEquals(LongPressDakutenMode.OFF, ImeSettings().effectiveLongPressDakutenMode())
+        assertEquals(LongPressDakutenMode.AUTO_CYCLE, ImeSettings(experimentalLongPressDakutenEnabled = true).effectiveLongPressDakutenMode())
+        assertEquals(LongPressDakutenMode.HOLD_SLIDE, ImeSettings(experimentalLongPressDakutenMode = LongPressDakutenMode.HOLD_SLIDE).effectiveLongPressDakutenMode())
+    }
+
+    @Test
+    fun experimentalUnifiedModifierAiDisambiguatorGeneratesAndRanksCorrectWords() {
+        assertFalse(ImeSettings().experimentalUnifiedModifierAiJudgeEnabled)
+
+        // Ambiguous pairs & preview labels
+        assertEquals('ば' to 'ぱ', FlickAndRomajiTables.unifiedAmbiguousPair("は"))
+        assertEquals('っ' to 'づ', FlickAndRomajiTables.unifiedAmbiguousPair("つ"))
+        assertEquals('ぅ' to 'ゔ', FlickAndRomajiTables.unifiedAmbiguousPair("う"))
+        assertEquals(null, FlickAndRomajiTables.unifiedAmbiguousPair("か"))
+        assertEquals("ば/ぱ", FlickAndRomajiTables.unifiedPreviewLabel("は"))
+        assertEquals("っ/づ", FlickAndRomajiTables.unifiedPreviewLabel("つ"))
+        assertEquals("が", FlickAndRomajiTables.unifiedPreviewLabel("か"))
+
+        // Slot tracking across insert & backspace
+        val slots = mutableListOf<UnifiedKanaDisambiguator.AmbiguousSlot>()
+        UnifiedKanaDisambiguator.onCharInserted(slots, 0, 'ば' to 'ぱ') // ば
+        UnifiedKanaDisambiguator.onCharInserted(slots, 1, null)        // ばそ
+        UnifiedKanaDisambiguator.onCharInserted(slots, 2, null)        // ばそこ
+        UnifiedKanaDisambiguator.onCharInserted(slots, 3, null)        // ばそこん
+        val readings = UnifiedKanaDisambiguator.generateCandidateReadings("ばそこん", slots)
+        assertTrue("ばそこん" in readings)
+        assertTrue("ぱそこん" in readings)
+        assertEquals(2, readings.size)
+
+        // AI disambiguation: パソコン (known dict + katakana) beats raw ばそこん echo
+        val pcRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "ばそこん",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("ばそこん", "ばそこん", isKnownDictionary = false),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("ぱそこん", "パソコン", isKnownDictionary = true)
+            )
+        )
+        assertNotNull(pcRes)
+        assertEquals("ぱそこん", pcRes!!.bestReading)
+        assertEquals("パソコン", pcRes.bestOutput)
+
+        // AI disambiguation: つづく -> 続く (Kanji + dzu stem) beats つっく -> つっく
+        val tsuzukuSlots = mutableListOf(UnifiedKanaDisambiguator.AmbiguousSlot(1, 'っ', 'づ'))
+        val tsuzukuReadings = UnifiedKanaDisambiguator.generateCandidateReadings("つっく", tsuzukuSlots)
+        assertEquals("つづく", tsuzukuReadings.first()) // phonotactic scoring ranks つづく ahead of つっく
+        val tsuzukuRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "つっく",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("つっく", "つっく"),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("つづく", "続く")
+            )
+        )
+        assertEquals("つづく", tsuzukuRes!!.bestReading)
+        assertEquals("続く", tsuzukuRes.bestOutput)
+
+        // Genuinely dual-valid pair (気付く vs キック) preserves runner-up for 1-tap selection
+        val dualRes = UnifiedKanaDisambiguator.selectBestAiConversion(
+            basePreedit = "きっく",
+            variants = listOf(
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("きづく", "気付く"),
+                UnifiedKanaDisambiguator.EvaluatedAiVariant("きっく", "キック")
+            )
+        )
+        assertNotNull(dualRes)
+        assertEquals("気付く", dualRes!!.bestOutput)
+        assertEquals("キック", dualRes.runnerUpOutput)
+
+        // Deletion updates indices cleanly
+        UnifiedKanaDisambiguator.onCharDeleted(slots, 0)
+        assertTrue(slots.isEmpty())
     }
 }

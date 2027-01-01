@@ -136,6 +136,7 @@ class MiniImeService : InputMethodService() {
     private var lastAiCandidateForPreedit: String? = null
     private var lastAiTypoCorrectedReading: String? = null
     private var lastAiEvaluatedPreedit: String = ""
+    private val unifiedAmbiguousSlots = mutableListOf<UnifiedKanaDisambiguator.AmbiguousSlot>()
 
     private data class PendingTouchCalSample(
         val groupIndex: Int,
@@ -2361,6 +2362,17 @@ class MiniImeService : InputMethodService() {
             spatialTypoCorrectionEnabled = settings.spatialTypoCorrectionEnabled,
             hasLearnedPreference = hasLearnedPref
         )
+        val activeAmbiguousSlots = if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+            UnifiedKanaDisambiguator.pruneInvalidSlots(unifiedAmbiguousSlots, targetPreedit)
+            unifiedAmbiguousSlots.toList()
+        } else {
+            emptyList()
+        }
+        val aiCandidateReadings = if (activeAmbiguousSlots.isNotEmpty()) {
+            UnifiedKanaDisambiguator.generateCandidateReadings(targetPreedit, activeAmbiguousSlots, maxReadings = 4)
+        } else {
+            listOf(aiInputReading)
+        }
         val generation = app.zenzaiAiEngine.cancelInFlight()
         val promptFormat = settings.aiPromptFormat
         val maxCtxChars = settings.aiContextMaxChars
@@ -2406,13 +2418,50 @@ class MiniImeService : InputMethodService() {
                         secondaryComposingText = targetPreedit
                     )
                 }
-                val aiOutput = app.zenzaiAiEngine.convert(
-                    preedit = aiInputReading,
-                    leftContext = leftContext,
-                    format = promptFormat,
-                    maxContextChars = maxCtxChars,
-                    generation = generation
-                )
+                val aiWinningReading: String
+                val aiOutput: String?
+                val aiRunnerUpOutput: String?
+                if (aiCandidateReadings.size > 1) {
+                    val userDict = app.engineManager.userDictionarySnapshot()
+                    val variants = ArrayList<UnifiedKanaDisambiguator.EvaluatedAiVariant>(aiCandidateReadings.size)
+                    for (candReading in aiCandidateReadings) {
+                        val out = app.zenzaiAiEngine.convert(
+                            preedit = candReading,
+                            leftContext = leftContext,
+                            format = promptFormat,
+                            maxContextChars = maxCtxChars,
+                            generation = generation
+                        )
+                        if (out == null) {
+                            if (currentPreedit != targetPreedit) break
+                            continue
+                        }
+                        val knownDict = JapaneseEnglishCandidateHelper.hasExactKnownReading(candReading) ||
+                            UserDictionaryCandidateHelper.hasExactReading(candReading, userDict)
+                        val learnedPref = !isEffectivelyPrivate() &&
+                            resolvePreferredLiveLearned(candReading) != null
+                        variants += UnifiedKanaDisambiguator.EvaluatedAiVariant(
+                            reading = candReading,
+                            output = out,
+                            isKnownDictionary = knownDict,
+                            hasLearnedPreference = learnedPref
+                        )
+                    }
+                    val picked = UnifiedKanaDisambiguator.selectBestAiConversion(targetPreedit, variants)
+                    aiWinningReading = picked?.bestReading ?: aiInputReading
+                    aiOutput = picked?.bestOutput
+                    aiRunnerUpOutput = picked?.runnerUpOutput
+                } else {
+                    aiWinningReading = aiInputReading
+                    aiOutput = app.zenzaiAiEngine.convert(
+                        preedit = aiInputReading,
+                        leftContext = leftContext,
+                        format = promptFormat,
+                        maxContextChars = maxCtxChars,
+                        generation = generation
+                    )
+                    aiRunnerUpOutput = null
+                }
                 if (isActive && currentPreedit == targetPreedit && aiJobPreedit == targetPreedit) {
                     lastAiEvaluatedPreedit = targetPreedit
                 }
@@ -2425,8 +2474,13 @@ class MiniImeService : InputMethodService() {
                     resultDeferred.complete(null)
                     return@launch
                 }
-                lastAiTypoCorrectedReading = if (aiInputReading != targetPreedit) aiInputReading else null
-                mergeAiCandidate(aiOutput, targetPreedit, allowMidCursor = allowMidCursor)
+                lastAiTypoCorrectedReading = if (aiWinningReading != targetPreedit) aiWinningReading else null
+                mergeAiCandidate(
+                    aiValue = aiOutput,
+                    reading = targetPreedit,
+                    allowMidCursor = allowMidCursor,
+                    runnerUpValue = aiRunnerUpOutput
+                )
                 resultDeferred.complete(aiOutput)
             } finally {
                 if (!resultDeferred.isCompleted) {
@@ -2437,7 +2491,12 @@ class MiniImeService : InputMethodService() {
         return resultDeferred
     }
 
-    private fun mergeAiCandidate(aiValue: String, reading: String, allowMidCursor: Boolean = false) {
+    private fun mergeAiCandidate(
+        aiValue: String,
+        reading: String,
+        allowMidCursor: Boolean = false,
+        runnerUpValue: String? = null
+    ) {
         if (aiValue.isBlank()) return
         // Respect user suppression: never surface or live-convert a candidate the user explicitly forgot
         if (!isEffectivelyPrivate() && app.engineManager.learningEngine.isSuppressed(reading, aiValue)) {
@@ -2445,7 +2504,7 @@ class MiniImeService : InputMethodService() {
         }
         // Preserve native Mozc candidate ID when AI matches an existing native candidate so Undo & Mozc history work
         val existingNative = currentCandidates.firstOrNull { !it.isSynthetic && it.value == aiValue }
-        val filtered = currentCandidates.filterNot { it.value == aiValue }
+        val filtered = currentCandidates.filterNot { it.value == aiValue || (!runnerUpValue.isNullOrBlank() && it.value == runnerUpValue) }
         val aiItem = existingNative?.copy(annotation = "AI") ?: CandidateItem(
             id = -30000,
             value = aiValue,
@@ -2454,9 +2513,23 @@ class MiniImeService : InputMethodService() {
             isSynthetic = true
         )
         val insertIdx = if (settings.aiCandidateInsertTop) 0 else minOf(1, filtered.size)
-        val updated = ArrayList<CandidateItem>(filtered.size + 1)
+        val updated = ArrayList<CandidateItem>(filtered.size + 2)
         updated.addAll(filtered.subList(0, insertIdx))
         updated.add(aiItem)
+        if (!runnerUpValue.isNullOrBlank() &&
+            runnerUpValue != aiValue &&
+            (isEffectivelyPrivate() || !app.engineManager.learningEngine.isSuppressed(reading, runnerUpValue))
+        ) {
+            updated.add(
+                CandidateItem(
+                    id = -30002,
+                    value = runnerUpValue,
+                    reading = reading,
+                    annotation = "AI候補",
+                    isSynthetic = true
+                )
+            )
+        }
         updated.addAll(filtered.subList(insertIdx, filtered.size))
         val reranked = if (!isEffectivelyPrivate()) {
             app.engineManager.learningEngine.rerankJapaneseCandidates(
@@ -3618,6 +3691,7 @@ class MiniImeService : InputMethodService() {
         lastAiCandidateForPreedit = null
         lastAiTypoCorrectedReading = null
         lastAiEvaluatedPreedit = ""
+        unifiedAmbiguousSlots.clear()
         pendingForgetCandidate = null
         rawRomajiBuffer = ""
         currentCandidates = emptyList()
@@ -3827,12 +3901,25 @@ class MiniImeService : InputMethodService() {
             val group = FlickAndRomajiTables.twelveKeyGroups.getOrNull(groupIndex) ?: return
             val rawChar = group.charFor(direction)
             if (rawChar.isEmpty()) return
-            val ch = if (meta.voicingModifier != io.github.miniime.keyboard.engine.KanaVoicingModifier.NONE) {
-                FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier, settings.experimentalKanaModifierFilter())
+            val filter = settings.experimentalKanaModifierFilter()
+            val ambiguousPair = if (meta.unifiedAmbiguous) {
+                FlickAndRomajiTables.unifiedAmbiguousPair(rawChar, filter)
             } else {
-                rawChar
+                null
+            }
+            val ch = when {
+                ambiguousPair != null -> ambiguousPair.first.toString()
+                meta.voicingModifier != io.github.miniime.keyboard.engine.KanaVoicingModifier.NONE ->
+                    FlickAndRomajiTables.applyVoicing(rawChar, meta.voicingModifier, filter)
+                else -> rawChar
             }
             val appliedVoicing = ch != rawChar
+            val insertPos = lastPreeditCursor.coerceIn(0, currentPreedit.length)
+            if (settings.experimentalUnifiedModifierAiJudgeEnabled) {
+                UnifiedKanaDisambiguator.onCharInserted(unifiedAmbiguousSlots, insertPos, ambiguousPair)
+            } else if (unifiedAmbiguousSlots.isNotEmpty()) {
+                unifiedAmbiguousSlots.clear()
+            }
             if (!isEffectivelyPrivate() && (settings.autoHitboxCalibrationEnabled || settings.autoFlickAngleCalibrationEnabled)) {
                 pendingTouchCalSamples.addLast(
                     PendingTouchCalSample(
@@ -3934,6 +4021,8 @@ class MiniImeService : InputMethodService() {
             if (convertCyclePos >= 0) {
                 clearConvertCycleState()
             }
+            val modifiedIdx = (lastPreeditCursor - 1).coerceAtLeast(0)
+            unifiedAmbiguousSlots.removeAll { it.index == modifiedIdx }
             val res = app.engineManager.japanese().toggleKanaModifier()
             applyEngineResult(res)
         }
@@ -3992,10 +4081,19 @@ class MiniImeService : InputMethodService() {
                     pendingTouchCalSamples.removeLast()
                 }
                 val prevPreedit = currentPreedit
+                val deletedIndex = (lastPreeditCursor - 1).coerceAtLeast(0)
                 val res = if (inputMode == KeyboardInputMode.EN_QWERTY) {
                     app.engineManager.englishEngine.backspace()
                 } else {
                     app.engineManager.japanese().backspace()
+                }
+                if (unifiedAmbiguousSlots.isNotEmpty()) {
+                    if (res.preedit.isEmpty()) {
+                        unifiedAmbiguousSlots.clear()
+                    } else if (res.preedit.length < prevPreedit.length) {
+                        UnifiedKanaDisambiguator.onCharDeleted(unifiedAmbiguousSlots, deletedIndex)
+                        UnifiedKanaDisambiguator.pruneInvalidSlots(unifiedAmbiguousSlots, res.preedit)
+                    }
                 }
                 if (inputMode == KeyboardInputMode.JA_QWERTY) {
                     rawRomajiBuffer = when {

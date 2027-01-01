@@ -33,6 +33,13 @@ enum class ConvertKeyBehavior(val label: String) {
 }
 
 @Serializable
+enum class LongPressDakutenMode(val label: String) {
+    OFF("オフ"),
+    AUTO_CYCLE("長押しで自動切替"),
+    HOLD_SLIDE("ホールド→スライド切替")
+}
+
+@Serializable
 enum class PostFlickDakutenMode(val label: String) {
     OFF("オフ"),
     CIRCULAR_TURN("指を回す（右回り・左回り）"),
@@ -206,7 +213,9 @@ data class ImeSettings(
 
     // --- Experimental 12-Key Dakuten / Handakuten / Small-Kana Gestures (default OFF) ---
     val experimentalLongPressDakutenEnabled: Boolean = false,
+    val experimentalLongPressDakutenMode: LongPressDakutenMode = LongPressDakutenMode.OFF,
     val experimentalPostFlickDakutenMode: PostFlickDakutenMode = PostFlickDakutenMode.OFF,
+    val experimentalUnifiedModifierAiJudgeEnabled: Boolean = false,
     val experimentalGestureSmallVowelRowEnabled: Boolean = true,
     val experimentalGestureVuDakutenEnabled: Boolean = true,
     val experimentalGestureSmallTsuEnabled: Boolean = true,
@@ -250,6 +259,12 @@ data class ImeSettings(
     val backgroundImagePath: String? = null,
     val backgroundImageDimAlpha: Float = 0.35f
 ) {
+    fun effectiveLongPressDakutenMode(): LongPressDakutenMode = when {
+        experimentalLongPressDakutenMode != LongPressDakutenMode.OFF -> experimentalLongPressDakutenMode
+        experimentalLongPressDakutenEnabled -> LongPressDakutenMode.AUTO_CYCLE
+        else -> LongPressDakutenMode.OFF
+    }
+
     fun experimentalKanaModifierFilter(): KanaModifierFilter = KanaModifierFilter(
         allowSmallVowelRow = experimentalGestureSmallVowelRowEnabled,
         allowVuDakuten = experimentalGestureVuDakutenEnabled,

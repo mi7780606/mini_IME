@@ -79,6 +79,7 @@ import androidx.compose.ui.zIndex
 import io.github.miniime.keyboard.data.ConvertKeyBehavior
 import io.github.miniime.keyboard.data.ImeSettings
 import io.github.miniime.keyboard.data.JapaneseKeyboardLayout
+import io.github.miniime.keyboard.data.LongPressDakutenMode
 import io.github.miniime.keyboard.data.PostFlickDakutenMode
 import io.github.miniime.keyboard.data.SearchEnginePreset
 import io.github.miniime.keyboard.data.SettingsRepository
@@ -516,12 +517,49 @@ fun GboardWuGesturesScreen(
 
             item { HorizontalDivider(); SectionHeader("実験的機能（12キー濁音・半濁音・小文字）") }
             item {
-                SwitchSettingRow(
-                    title = "長押しで濁音・半濁音・小文字",
-                    subtitle = "12キーのタップ・フリック後に押し続けると濁音または小文字（ぁぃゃ等）、は行はさらに押し続けると半濁音、う・つは濁音→小文字（ゔ→ぅ、づ→っ）の順に変化します",
-                    checked = settings.experimentalLongPressDakutenEnabled,
-                    onCheckedChange = { v -> onUpdate { it.copy(experimentalLongPressDakutenEnabled = v) } }
-                )
+                val activeLongPressMode = settings.effectiveLongPressDakutenMode()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "長押し（ホールド）で濁音・半濁音・小文字",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        LongPressDakutenMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = activeLongPressMode == mode,
+                                onClick = {
+                                    onUpdate {
+                                        it.copy(
+                                            experimentalLongPressDakutenMode = mode,
+                                            experimentalLongPressDakutenEnabled = (mode == LongPressDakutenMode.AUTO_CYCLE)
+                                        )
+                                    }
+                                },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (activeLongPressMode) {
+                            LongPressDakutenMode.OFF ->
+                                "タップ・フリック後の長押しによる濁音・半濁音・小文字入力は無効です。"
+                            LongPressDakutenMode.AUTO_CYCLE ->
+                                "タップ・フリック後に押し続けると濁音／小文字へ自動切替し、は行・う・つはさらに押し続けると半濁音／小文字（ゔ→ぅ、づ→っ）へ進みます。"
+                            LongPressDakutenMode.HOLD_SLIDE ->
+                                "タップ・フリック後に少し押し続けると方向ガイドが表示され、右スライド＝濁音・上スライド＝半濁音・左スライド＝小文字を直接選べます（元の位置または下で解除）。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             item {
                 Column(
@@ -563,6 +601,14 @@ fun GboardWuGesturesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+            item {
+                SwitchSettingRow(
+                    title = "濁音・半濁音・小文字を同一操作にして AI で自動判断",
+                    subtitle = "1段階目の操作だけで濁音・半濁音・小文字をまとめて入力し、ば/ぱ・っ/づ・ぅ/ゔ の区別をオンデバイス AI（Zenzai）と辞書で自動判断します（ホールド→スライド切替時は指定方向を優先）",
+                    checked = settings.experimentalUnifiedModifierAiJudgeEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(experimentalUnifiedModifierAiJudgeEnabled = v) } }
+                )
             }
             item {
                 val disabledLabels = buildList {
